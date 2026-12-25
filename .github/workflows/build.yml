@@ -1,0 +1,43 @@
+name: Build Windows app
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt pyinstaller
+      - name: Safety tests (CS2 must never start without -insecure)
+        run: |
+          python tests/test_safety.py
+          python tests/test_quiet.py
+      - name: Build and self-test
+        run: python tools/build_exe.py
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path dist/cs-clipper-studio -DestinationPath cs-clipper-studio-windows.zip
+      - name: Checksum
+        shell: pwsh
+        run: (Get-FileHash cs-clipper-studio-windows.zip -Algorithm SHA256).Hash.ToLower() + "  cs-clipper-studio-windows.zip" | Out-File -Encoding ascii SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cs-clipper-studio-windows
+          path: cs-clipper-studio-windows.zip
+      - name: Attach to the GitHub release (tag builds)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            cs-clipper-studio-windows.zip
+            SHA256SUMS.txt
