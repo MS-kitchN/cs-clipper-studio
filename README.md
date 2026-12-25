@@ -1,6 +1,6 @@
 # cs-clipper Studio
 
-**You should not have to pay to have nice clips** Open a demo, tick the kills you want, and the app plays it back in CS2 through [HLAE](https://www.advancedfx.org/), records at up to 4K / 60+ fps and joins the clips with FFmpeg. Everything runs on your own PC. Nothing is uploaded.
+**You should not have to pay to have nice clips,** Open a demo, tick the kills you want, and the app plays it back in CS2 through [HLAE](https://www.advancedfx.org/), records at up to 4K / 60+ fps and joins the clips with FFmpeg. Everything runs on your own PC. Nothing is uploaded.
 
 [![Build Windows app](https://github.com/MS-kitchN/cs-clipper-studio/actions/workflows/build.yml/badge.svg)](https://github.com/MS-kitchN/cs-clipper-studio/actions/workflows/build.yml)
 [**Download the latest release**](https://github.com/MS-kitchN/cs-clipper-studio/releases/latest)
