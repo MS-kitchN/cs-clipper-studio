@@ -1,0 +1,1092 @@
+"""
+recorder.py - turns a list of clips into video using CS2 + HLAE + FFmpeg.
+
+Used by app.py (the app) and also usable from the command line:
+    python recorder.py record selection.json [--dry-run]
+    python recorder.py finalize recordings/<folder>
+
+What happens when recording:
+  1. A CS2 config file is generated. HLAE's tick scheduler (mirv_cmd) jumps to each clip,
+     puts the camera on the player, optionally turns on the live-player HUD (mirv_pov),
+     and starts/stops HLAE's frame-accurate recorder (mirv_streams).
+  2. CS2 is started through HLAE in -insecure mode (never use it for matchmaking/FACEIT).
+  3. FFmpeg adds the audio to each take, applies the visual effects (motion blur, color,
+     edge blur, input overlay), joins the clips in your sequence order, adds transitions and music.
+
+Two kinds of settings:
+  config  = this PC (paths, advanced commands)       -> config.json
+  style   = how a video looks (resolution, effects)  -> chosen per job in the app
+"""
+
+import argparse
+import json
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+
+import quiet  # noqa: F401  (no flashing console windows on Windows)
+import effects
+import input_overlay
+
+import paths
+
+HERE = paths.DATA_DIR
+CONFIG_PATH = HERE / "config.json"
+STEAMID64_BASE = 76561197960265728  # steamid64 - this = 32-bit account id
+CFG_NAME = "cs_clipper_run"
+MIN_HLAE = (2, 194, 0)              # first HLAE with mirv_pov for CS2
+
+OLD_POV_DEFAULTS = ("mirv_pov 0; mirv_pov 1", "mirv_pov 0; mirv_pov {slot}")
+
+# ------------------------------------------------------------------ settings
+
+DEFAULT_CONFIG = {
+    # --- this PC (Settings screen in the app) ---
+    "hlae_path": r"C:\Program Files (x86)\HLAE\HLAE.exe",
+    "cs2_path": r"C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive",
+    "output_dir": str(HERE / "recordings"),
+    "ffmpeg_path": "",           # empty = HLAE's bundled FFmpeg, or the one on PATH
+    "auto_launch": True,         # False = only print the values for HLAE's Custom Loader window
+    "extra_launch_args": "",
+    "my_name": "",               # your in-game name: selected automatically when a demo opens
+    "steam_avatars": True,       # look up players' Steam profile pictures (steamcommunity.com)
+
+    # --- camera + live HUD commands ---
+    # Number of the player's slot is read from the demo for every clip.
+    "spec_command": "spec_mode 2; spec_player {slot}",
+    "spec_slot_offset": 1,       # spec_player number = demo user id + this
+    # Switches the player's own HUD on (HLAE mirv_pov). HLAE says: "Forces POV to the given player. Must be set
+    # before loading a demo." so this runs BEFORE playdemo. Accepted by HLAE: userid (0..63) or x<SteamID64>.
+    # Placeholders: {slot} {userid} {accountid} {steamid64} {name}
+    "pov_command": "mirv_pov x{steamid64}",
+
+    # --- optional tools ---
+    "skin_dll_path": "",         # optional DLL chosen by the user, loaded into CS2 with mirv_loadlibrary
+    "reshade_preset_path": "",   # ReShade preset (.ini), used when "ReShade" is switched on in a job
+}
+
+ENCODERS = {
+    "x264":       ("CPU - x264 (works everywhere, slowest)", "-c:v libx264 -preset fast -crf {q} -pix_fmt yuv420p"),
+    "nvenc":      ("NVIDIA - NVENC H.264 (fast)", "-c:v h264_nvenc -preset p5 -cq {q} -pix_fmt yuv420p"),
+    "nvenc_hevc": ("NVIDIA - NVENC HEVC (smaller files)", "-c:v hevc_nvenc -preset p5 -cq {q} -pix_fmt yuv420p"),
+    "amf":        ("AMD - AMF H.264", "-c:v h264_amf -quality quality -rc cqp -qp_i {q} -qp_p {q} -pix_fmt yuv420p"),
+    "qsv":        ("Intel - QuickSync H.264", "-c:v h264_qsv -global_quality {q} -pix_fmt nv12"),
+}
+# fast, near-lossless encodes for the in-between file when effects are applied afterwards
+INTERMEDIATE = {
+    "x264": "-c:v libx264 -preset ultrafast -crf 10 -pix_fmt yuv420p",
+    "nvenc": "-c:v h264_nvenc -preset p1 -cq 12 -pix_fmt yuv420p",
+    "nvenc_hevc": "-c:v hevc_nvenc -preset p1 -cq 12 -pix_fmt yuv420p",
+    "amf": "-c:v h264_amf -quality speed -rc cqp -qp_i 12 -qp_p 12 -pix_fmt yuv420p",
+    "qsv": "-c:v h264_qsv -global_quality 12 -pix_fmt nv12",
+}
+
+DEFAULT_STYLE = {
+    "width": 1920, "height": 1080, "fps": 60,
+    "encoder": "x264", "quality": 18,
+    "close_cs2": True,          # quit CS2 after the last clip
+    "concat": True,             # also join all clips into highlight.mp4
+    # "live" = the watched player's own HUD (HLAE mirv_pov), "spectator" = CS2's spectator HUD,
+    # "killfeed" = crosshair + kill feed only, "none" = no HUD
+    "hud_style": "live",
+    "trueview": False,
+    "stretch43": False,         # CS2 renders 4:3 (same height), FFmpeg stretches it to width x height
+    "hide_demo_ui": True, "hide_build_info": True, "hide_spec_clutter": True,
+    "record_audio": True, "preroll_seconds": 2.0,
+    "transition": "cut", "transition_seconds": 0.5,
+    "music_path": "", "music_volume": 0.25,
+    "motion_blur": 0,           # 0 = off, else the recording frame rate to blend down from (300 / 600 / 900)
+    "dof": effects.default_dof(),
+    "grade": effects.default_grade(),
+    "camera": effects.default_camera(),
+    "inputs": input_overlay.default_options(),
+    "reshade": {"on": False},
+    "skin": {"on": False},
+    # sky via HLAE's mirv_sky (CS2): material = path of a sky .vmat_c, color = RGBA override,
+    # clouds = "default" | "on" | "off", cloud_color = RGB override (hex strings like "#aabbcc" or "")
+    "sky": {"on": False, "material": "", "color": "", "clouds": "default", "cloud_color": ""},
+    "extra_cmds": "",
+}
+
+
+# Sky materials shipped with CS2 (names from the Valve Developer Community "Counter-Strike 2 Sky List").
+# Only cs_italy_s2_skybox_2 has its path confirmed in HLAE's own mirv_sky documentation; the others follow the same
+# folder pattern and are marked unverified in the UI. If one does nothing, use a custom path (see README).
+SKY_PRESETS = [
+    {"name": "Italy (cs_italy)", "material": "materials/skybox/cs_italy_s2_skybox_2.vmat_c", "verified": True},
+    {"name": "Inferno", "material": "materials/skybox/s2_de_inferno_sky01.vmat_c", "verified": False},
+    {"name": "Mirage", "material": "materials/skybox/sky_de_mirage.vmat_c", "verified": False},
+    {"name": "Anubis", "material": "materials/skybox/sky_de_annubis.vmat_c", "verified": False},
+    {"name": "Vertigo", "material": "materials/skybox/sky_de_vertigo.vmat_c", "verified": False},
+    {"name": "Nuke", "material": "materials/skybox/sky_de_nuke.vmat_c", "verified": False},
+    {"name": "Office", "material": "materials/skybox/sky_cs_office.vmat_c", "verified": False},
+    {"name": "Ancient", "material": "materials/skybox/sky_hr_aztec_02_lighting.vmat_c", "verified": False},
+    {"name": "Dust2", "material": "materials/skybox/sky_de_dust2.vmat_c", "verified": False},
+    {"name": "Overpass", "material": "materials/skybox/sky_de_overpass_01.vmat_c", "verified": False},
+]
+_SKY_PATH = re.compile(r"^(?!/)(?!.*\.\.)[A-Za-z0-9_./-]+\.vmat_c$")
+_HEX = re.compile(r"^#?([0-9a-fA-F]{6})$")
+
+
+def _rgb(hexstr: str):
+    m = _HEX.match(str(hexstr or "").strip())
+    return tuple(int(m.group(1)[i:i + 2], 16) for i in (0, 2, 4)) if m else None
+
+
+def sky_commands(style: dict) -> list[str]:
+    """HLAE mirv_sky commands for the style (empty if the sky is left alone). Must run after the map has loaded."""
+    sk = (style or {}).get("sky") or {}
+    if not sk.get("on"):
+        return []
+    cmds = []
+    mat = str(sk.get("material", "")).strip()
+    if mat and _SKY_PATH.match(mat):
+        cmds.append(f"mirv_sky material {mat}")
+    col = _rgb(sk.get("color"))
+    if col:
+        cmds.append(f"mirv_sky color {col[0]} {col[1]} {col[2]} 255")
+    if sk.get("clouds") in ("on", "off"):
+        cmds.append(f"mirv_sky clouds draw {1 if sk['clouds'] == 'on' else 0}")
+    cc = _rgb(sk.get("cloud_color"))
+    if cc:
+        cmds.append(f"mirv_sky clouds color {cc[0]} {cc[1]} {cc[2]}")
+    return cmds
+
+
+def full_style(style: dict | None) -> dict:
+    """DEFAULT_STYLE + the user's values (nested groups are merged too)."""
+    out = json.loads(json.dumps(DEFAULT_STYLE))
+    for k, v in (style or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k].update(v)
+        else:
+            out[k] = v
+    return out
+
+
+def video_args(style: dict) -> str:
+    return ENCODERS.get(style["encoder"], ENCODERS["x264"])[1].format(q=int(style["quality"]))
+
+
+def make_run(cfg: dict, style: dict | None) -> dict:
+    """Flat settings for one job: this PC's config + the style (what build_cfg / finalize read)."""
+    st = full_style(style)
+    run = dict(cfg)
+    run.update({
+        "style": st,
+        "width": int(st["width"]), "height": int(st["height"]), "fps": int(st["fps"]),
+        "render_width": effects.render_size(st)[0],           # what CS2 draws at (differs when stretching 4:3)
+        "video_args": video_args(st),
+        "hud_style": st["hud_style"],
+        "hide_demo_ui": st["hide_demo_ui"], "hide_build_info": st["hide_build_info"],
+        "hide_spec_clutter": st["hide_spec_clutter"],
+        "record_audio": st["record_audio"], "preroll_seconds": float(st["preroll_seconds"]),
+        "transition": st["transition"], "transition_seconds": float(st["transition_seconds"]),
+        "music_path": st["music_path"], "music_volume": float(st["music_volume"]),
+        "quit_when_done": st["close_cs2"],
+    })
+    n = effects.blur_factor(st, run["fps"])
+    run["record_fps"] = run["fps"] * n
+    run["post"] = effects.needs_post(st)
+    run["record_args"] = INTERMEDIATE.get(st["encoder"], INTERMEDIATE["x264"]) if run["post"] else run["video_args"]
+    return run
+
+
+def estimate_bytes(run: dict, seconds: float) -> int:
+    """Rough disk use of a job (recorded takes + final files)."""
+    px = run["width"] * run["height"]
+    q = 2 ** ((18 - int(run["style"]["quality"])) / 6)
+    final = seconds * px * run["fps"] * 0.085 * q / 8
+    if run["post"]:
+        return int(final * 2 + seconds * px * run["record_fps"] * 0.03 / 8)
+    return int(final * 2)
+
+
+# ------------------------------------------------------------------ config
+
+def load_config(create=True) -> dict:
+    if not CONFIG_PATH.exists():
+        if create:
+            CONFIG_PATH.write_text(json.dumps(DEFAULT_CONFIG, indent=2))
+        return dict(DEFAULT_CONFIG)
+    cfg = dict(DEFAULT_CONFIG)
+    user = json.loads(CONFIG_PATH.read_text())
+    cfg.update({k: v for k, v in user.items() if k in DEFAULT_CONFIG})
+    # migrate older versions of this tool
+    if cfg.get("spec_command") in (
+        "spec_player_by_accountid {accountid}",
+        "spec_mode 2; spec_player_by_accountid {accountid}; spec_player_by_name {name}",
+    ):
+        cfg["spec_command"] = DEFAULT_CONFIG["spec_command"]
+    if cfg.get("pov_command") in OLD_POV_DEFAULTS:
+        cfg["pov_command"] = DEFAULT_CONFIG["pov_command"]
+    if user.get("hlae_path") is not None:
+        cfg["hlae_path"] = _fix_hlae_path(cfg["hlae_path"])
+    return cfg
+
+
+def _fix_hlae_path(p: str) -> str:
+    """Accept the HLAE folder as well as HLAE.exe."""
+    hp = Path(p)
+    if hp.is_dir() and (hp / "HLAE.exe").is_file():
+        return str(hp / "HLAE.exe")
+    return p
+
+
+def save_config(cfg: dict) -> None:
+    keep = {k: cfg[k] for k in DEFAULT_CONFIG if k in cfg}
+    CONFIG_PATH.write_text(json.dumps(keep, indent=2))
+
+
+def find_ffmpeg(cfg: dict) -> str:
+    if cfg.get("ffmpeg_path"):
+        return cfg["ffmpeg_path"]
+    bundled = Path(cfg["hlae_path"]).parent / "ffmpeg" / "bin" / "ffmpeg.exe"
+    if bundled.exists():
+        return str(bundled)
+    return shutil.which("ffmpeg") or "ffmpeg"
+
+
+def file_version(path: str):
+    """(major, minor, patch) of an .exe/.dll on Windows, or None."""
+    if sys.platform != "win32" or not Path(path).is_file():
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        ver = ctypes.windll.version
+        size = ver.GetFileVersionInfoSizeW(path, None)
+        if not size:
+            return None
+        buf = ctypes.create_string_buffer(size)
+        ver.GetFileVersionInfoW(path, 0, size, buf)
+        ptr, ln = ctypes.c_void_p(), wintypes.UINT()
+        if not ver.VerQueryValueW(buf, "\\", ctypes.byref(ptr), ctypes.byref(ln)):
+            return None
+        vals = (wintypes.DWORD * 13).from_address(ptr.value)
+        ms, ls = vals[4], vals[5]
+        return (ms >> 16, ms & 0xFFFF, ls >> 16)
+    except Exception:
+        return None
+
+
+def check_setup(cfg: dict) -> dict:
+    """What the app shows in Settings: are the paths right, is HLAE new enough."""
+    hlae = Path(_fix_hlae_path(cfg["hlae_path"]))
+    cs2 = Path(cfg["cs2_path"]) / "game" / "bin" / "win64" / "cs2.exe"
+    ff = find_ffmpeg(cfg)
+    ver = file_version(str(hlae))
+    ff_ok = bool(shutil.which(ff) or Path(ff).is_file())
+    res = {
+        "hlae": hlae.is_file(), "cs2": cs2.is_file(), "ffmpeg": ff_ok,
+        "hlae_version": ".".join(map(str, ver)) if ver else None,
+        "hlae_old": bool(ver and ver < MIN_HLAE),
+        "hook": (hlae.parent / "x64" / "AfxHookSource2.dll").is_file(),
+        "skin_dll": bool(cfg.get("skin_dll_path")) and Path(cfg["skin_dll_path"]).is_file(),
+        "reshade_ini": (Path(cfg["cs2_path"]) / "game" / "bin" / "win64" / "ReShade.ini").is_file(),
+    }
+    return res
+
+
+# ------------------------------------------------------------ cfg building
+
+def prepare_clips(clips: list[dict], tickrate: int, preroll_s: float):
+    """
+    Return (clips in recording order, warnings).
+    Recording order = ascending demo ticks (the game can only skip forward cheaply).
+    Each clip gets a pre-roll; clips that overlap an earlier one get trimmed.
+    """
+    preroll = int(preroll_s * tickrate)
+    warnings = []
+    out: list[dict] = []
+    for c in sorted((dict(c) for c in clips), key=lambda c: c["start_tick"]):
+        if out:
+            prev_end = out[-1]["end_tick"]
+            if c["start_tick"] - preroll < prev_end + 6:
+                c["start_tick"] = max(c["start_tick"], prev_end + 6 + preroll)
+        if c["start_tick"] >= c["end_tick"] - 32:
+            warnings.append(f"Clip '{c.get('label', '')}' (round {c.get('round', '?')}) overlaps an earlier clip and was skipped.")
+            continue
+        out.append(c)
+    return out, warnings
+
+
+def lookup_user_ids(demo: str, clips: list[dict]) -> None:
+    """Add 'user_id' (the player's slot in this demo) to every clip, read at the clip's start tick."""
+    from demoparser2 import DemoParser  # imported here so --help works without it
+
+    ticks = sorted({int(c["start_tick"]) for c in clips})
+    df = DemoParser(demo).parse_ticks(["steamid", "user_id"], ticks=ticks)
+    df["steamid"] = df["steamid"].astype(str)
+    lookup = {(str(s), int(t)): int(u) for s, t, u in zip(df["steamid"], df["tick"], df["user_id"])}
+    for c in clips:
+        c["user_id"] = lookup.get((str(c["steamid"]), int(c["start_tick"])))
+
+
+def _fill(template: str, clip: dict, cfg: dict) -> str:
+    """Fill {slot} etc. in a ;-separated command template for one clip."""
+    uid = clip.get("user_id")
+    account = int(clip["steamid"]) - STEAMID64_BASE
+    vals = dict(
+        slot=(uid + int(cfg["spec_slot_offset"])) if uid is not None else 0,
+        userid=uid if uid is not None else 0,
+        accountid=account, steamid64=clip["steamid"], name=clip.get("player", ""),
+    )
+    return "; ".join(p.strip().format(**vals) for p in template.split(";") if p.strip())
+
+
+def build_cfg(sel: dict, cfg: dict, clips: list[dict], out_dir: Path, pass_no: int = 1) -> str:
+    tickrate = sel.get("tickrate", 64)
+    preroll = int(cfg["preroll_seconds"] * tickrate)
+    style = cfg.get("style") or full_style({})
+    live = cfg["hud_style"] == "live"
+    lead = 64 if live else 40  # ticks after the jump before recording may start
+
+    def spec_for(clip: dict) -> str:
+        if clip.get("user_id") is None:  # slot unknown: fall back to the account id command
+            return f"spec_mode 2; spec_player_by_accountid {int(clip['steamid']) - STEAMID64_BASE}"
+        return _fill(cfg["spec_command"], clip, cfg)
+
+    def pov_for(clip: dict) -> str:
+        tmpl = clip.get("pov_command", cfg["pov_command"] if live else "")
+        if not str(tmpl).strip():
+            return ""
+        return _fill(tmpl, clip, cfg)
+
+    rec_dir = out_dir if pass_no == 1 else out_dir / f"p{pass_no}"
+    L = []
+    add = L.append
+    add("// Generated by cs-clipper - safe to delete.")
+    add(f"// {len(clips)} clip(s), HUD style: {cfg['hud_style']}, {cfg['width']}x{cfg['height']} @ {cfg['fps']} fps"
+        + (f", CS2 renders {cfg['render_width']}x{cfg['height']} (4:3) and it is stretched" if cfg.get('render_width', cfg['width']) != cfg['width'] else "")
+        + (f", recorded at {cfg['record_fps']} fps for motion blur" if cfg['record_fps'] != cfg['fps'] else ""))
+    add("")
+    skin = style.get("skin", {}).get("on") and cfg.get("skin_dll_path")
+    if skin:
+        add("// ---- custom DLL chosen by the user (HLAE mirv_loadlibrary) ----")
+        add(f'mirv_loadlibrary "{cfg["skin_dll_path"]}"')
+        add("")
+    add("// ---- HLAE recording setup ----")
+    add(f'mirv_streams record name "{rec_dir}"')
+    add(f"mirv_streams record fps {cfg['record_fps']}")
+    add("mirv_streams record screen enabled 1")
+    add(f"mirv_streams record startMovieWav {1 if cfg['record_audio'] else 0}")
+    add(
+        'mirv_streams settings add ffmpeg cs_clipper '
+        f'"{cfg["record_args"]} {{QUOTE}}{{AFX_STREAM_PATH}}\\\\video.mp4{{QUOTE}}"'
+    )
+    add("mirv_streams settings edit afxDefault settings cs_clipper")
+    add("")
+    add("// ---- HUD / game settings ----")
+    hs = cfg["hud_style"]
+    add(f"cl_drawhud {0 if hs == 'none' else 1}")
+    add(f"cl_draw_only_deathnotices {1 if hs == 'killfeed' else 0}")
+    if cfg["hide_build_info"]:
+        add("r_show_build_info 0")
+    if cfg["hide_spec_clutter"]:
+        add("cl_spec_show_bindings false")
+        add("cl_trueview_show_status 0")
+    if live:
+        add("cl_drawhud_force_radar -1")
+    add("snd_mute_losefocus 0")
+    fx = effects.console_commands(style)
+    if fx:
+        add("")
+        add("// ---- camera / weapon effects ----")
+        L.extend(fx)
+    add("")
+    add("// ---- clip schedule (HLAE mirv_cmd: runs when the demo reaches a tick) ----")
+    add("mirv_cmd clear")
+    if live:
+        add('mirv_cmd addAtTick 3 "echo [cs-clipper] mirv_pov status:; mirv_pov"')  # prints the current value into console.log
+    sky = sky_commands(style)
+    if sky:
+        # mirv_sky has to be applied after the map is loaded; ticks 2 and 12 cover "before" and "after" the first jump
+        line = "; ".join(sky + ["echo [cs-clipper] mirv_sky applied"])
+        add("// ---- sky (HLAE mirv_sky) ----")
+        for t in (2, 12):
+            add(f'mirv_cmd addAtTick {t} "{line}"')
+
+    prev_end = 0
+    for i, c in enumerate(clips):
+        jump = max(c["start_tick"] - preroll, 5, prev_end + 4 if prev_end else 5)
+        setup = jump + 16
+        start = max(c["start_tick"], jump + lead)
+        c["rec_start_tick"] = start
+        spec = spec_for(c)
+        add(f"// clip {i + 1}: {c['player']} round {c.get('round', '?')} {c.get('label', '')} (slot {c.get('user_id')})")
+        if i == 0:
+            add(f'mirv_cmd addAtTick 2 "demo_gototick {jump}"')
+            if cfg["hide_demo_ui"]:
+                add(f'mirv_cmd addAtTick {jump + 6} "demoui"')
+        for retry in (0, 8, 16):                # repeat in case the game re-targets the camera
+            add(f'mirv_cmd addAtTick {setup + retry} "{spec}"')
+        add(f'mirv_cmd addAtTick {start} "mirv_streams record start"')
+        add(f'mirv_cmd addAtTick {c["end_tick"]} "mirv_streams record end"')
+        prev_end = c["end_tick"]
+        if i + 1 < len(clips):
+            nxt = max(clips[i + 1]["start_tick"] - preroll, prev_end + 4)
+            add(f'mirv_cmd addAtTick {prev_end + 2} "demo_gototick {nxt}"')
+        elif cfg["quit_when_done"]:
+            add(f'mirv_cmd addAtTick {prev_end + 64} "quit"')
+    add("")
+    add("// ---- go ----")
+    pov = pov_for(clips[0])
+    if pov:
+        add("// the live-player HUD must be chosen BEFORE the demo loads (HLAE: mirv_pov)")
+        add(pov)
+    else:
+        add("mirv_pov -1")
+    add(f'playdemo "{sel["demo"]}"')
+    return "\n".join(L) + "\n"
+
+
+SAFE_FLAG = "-insecure"   # CS2 starts without VAC. Always on: it is not a setting, and extra launch options cannot remove it.
+
+
+class SafetyError(RuntimeError):
+    """CS2 would have been started without -insecure. Nothing is launched."""
+
+
+def _bad_option(tok: str) -> bool:
+    t = tok.lower().lstrip("-+/")
+    return "secure" in t or t.startswith("vac") or t in ("steam_secure", "enablevac")
+
+
+def check_cmdline(cmdline: str) -> None:
+    """Hard rule, checked again at the moment of launch: -insecure present, nothing that re-enables VAC."""
+    toks = cmdline.split()
+    if SAFE_FLAG not in [t.lower() for t in toks]:
+        raise SafetyError("Refusing to start CS2: the launch options do not contain -insecure.")
+    if any(_bad_option(t) for t in toks if t.lower() != SAFE_FLAG):
+        raise SafetyError("Refusing to start CS2: the launch options contain a VAC/secure switch.")
+
+
+def check_launch(cmd: list) -> None:
+    """Last gate before HLAE is started. Every launch in this app goes through start_hlae(), which calls this."""
+    parts = [str(c) for c in cmd]
+    if "-cmdLine" not in parts or parts.index("-cmdLine") + 1 >= len(parts):
+        raise SafetyError("Refusing to start CS2: no launch options were given.")
+    prog = parts[parts.index("-programPath") + 1] if "-programPath" in parts[:-1] else ""
+    if prog.replace("\\", "/").rsplit("/", 1)[-1].lower() != "cs2.exe":
+        raise SafetyError("Refusing to start: the program to launch is not cs2.exe.")
+    check_cmdline(parts[parts.index("-cmdLine") + 1])
+
+
+def launch_settings(cfg: dict):
+    """Return (hook_dll, cs2_exe, command_line) for HLAE."""
+    hlae_dir = Path(cfg["hlae_path"]).parent
+    hook = hlae_dir / "x64" / "AfxHookSource2.dll"
+    cs2 = Path(cfg["cs2_path"]) / "game" / "bin" / "win64" / "cs2.exe"
+    extra = " ".join(t for t in str(cfg.get("extra_launch_args", "")).split()
+                     if not _bad_option(t))     # extra options can add things, never touch VAC
+    cmd = (
+        f"-steam {SAFE_FLAG} +sv_lan 1 -console -novid -sw -condebug "
+        f"-w {cfg.get('render_width', cfg['width'])} -h {cfg['height']} -afxDisableSteamStorage "
+        f"+exec {CFG_NAME} {extra}"
+    ).strip()
+    check_cmdline(cmd)                 # explicit raise (an assert would vanish under python -O)
+    return hook, cs2, cmd
+
+
+def cs2_process_cmdline() -> str | None:
+    """The command line Windows reports for the running cs2.exe (authoritative), or None if it can't be read."""
+    if sys.platform != "win32":
+        return None
+    try:
+        r = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+             "(Get-CimInstance Win32_Process -Filter \"name='cs2.exe'\" | Select-Object -First 1).CommandLine"],
+            capture_output=True, text=True, timeout=20, creationflags=0x08000000)
+        out = r.stdout.strip()
+        return out or None
+    except Exception:
+        return None
+
+
+def _kill_cs2(log, why: str, safety) -> None:
+    log(f"SAFETY STOP: {why} Closing CS2 now.")
+    if safety is not None:
+        safety["insecure"] = "missing"
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/F", "/IM", "cs2.exe"], capture_output=True)
+
+
+def verify_insecure(cfg: dict, started: float, log, safety: dict | None, stop) -> None:
+    """
+    Read CS2's own console log (-condebug) and confirm the game really started with -insecure.
+    If it started without it, close CS2 at once. Runs in a background thread while the game records.
+    """
+    src = Path(cfg["cs2_path"]) / "game" / "csgo" / "console.log"
+    deadline = time.time() + 150
+    while time.time() < deadline and not stop.is_set():
+        pc = cs2_process_cmdline()                       # 1) what Windows says the process was started with
+        if pc:
+            if SAFE_FLAG in [t.lower() for t in pc.replace('"', " ").split()]:
+                log("Safety check passed: Windows reports cs2.exe is running with -insecure (VAC is off in this session).")
+                if safety is not None:
+                    safety["insecure"] = "verified"
+            else:
+                _kill_cs2(log, "cs2.exe is not running with -insecure.", safety)
+            return
+        try:                                             # 2) CS2's own console log
+            if src.is_file() and src.stat().st_mtime >= started - 2:
+                for line in src.read_text(errors="replace").splitlines():
+                    if "[CommandLine]" in line:
+                        if SAFE_FLAG in line.split():
+                            log("Safety check passed: CS2 reports it started with -insecure (VAC is off in this session).")
+                            if safety is not None:
+                                safety["insecure"] = "verified"
+                        else:
+                            _kill_cs2(log, "CS2 did not start with -insecure.", safety)
+                        return
+        except OSError:
+            pass
+        time.sleep(2)
+    if safety is not None:
+        safety.setdefault("insecure", "unverified")
+    log("Could not read CS2's console log to double-check -insecure (the flag is still on the launch command).")
+
+
+# ------------------------------------------------------------------ launch
+
+def cs2_running() -> bool:
+    if sys.platform != "win32":
+        return False
+    out = subprocess.run(
+        ["tasklist", "/FI", "IMAGENAME eq cs2.exe"], capture_output=True, text=True
+    ).stdout
+    return "cs2.exe" in out.lower()
+
+
+def wait_for_cs2(log, should_stop=None, appear_timeout=240, max_hours=4, on_poll=None) -> bool:
+    log("Waiting for CS2 to start ...")
+    t0 = time.time()
+    while not cs2_running():
+        if should_stop and should_stop():
+            return False
+        if time.time() - t0 > appear_timeout:
+            log("CS2 never appeared. Start it manually (see README) and use 'Finalize' afterwards.")
+            return False
+        time.sleep(3)
+    log("CS2 is running. Recording happens now - don't touch the game window. "
+        "It closes itself after the last clip.")
+    t0 = time.time()
+    while cs2_running():
+        if should_stop and should_stop():
+            return False
+        if time.time() - t0 > max_hours * 3600:
+            log("Gave up waiting after 4 hours.")
+            return False
+        if on_poll:
+            on_poll()
+        time.sleep(4)
+    time.sleep(3)
+    return True
+
+
+def start_hlae(cmd: list[str], log):
+    """Start HLAE. The only place CS2 gets launched from; refuses anything without -insecure.
+    If Windows refuses (some HLAE builds need admin rights), retry elevated."""
+    check_launch(cmd)
+    try:
+        subprocess.Popen(cmd)
+        return
+    except OSError as e:
+        log(f"Normal launch failed ({e}). Retrying as administrator - accept the Windows prompt ...")
+    if sys.platform != "win32":
+        raise
+    import ctypes
+    params = subprocess.list2cmdline(cmd[1:])
+    ok = ctypes.windll.shell32.ShellExecuteW(None, "runas", cmd[0], params, None, 1)
+    if ok <= 32:
+        raise RuntimeError(
+            "Could not start HLAE even as administrator. Check that the HLAE path in Settings "
+            "points to HLAE.exe itself, or turn off auto-launch and use HLAE's Custom Loader."
+        )
+
+
+# ---------------------------------------------------------------- ReShade
+
+def reshade_ini(cfg: dict) -> Path:
+    return Path(cfg["cs2_path"]) / "game" / "bin" / "win64" / "ReShade.ini"
+
+
+def reshade_apply(cfg: dict, log):
+    """Point an installed ReShade at the chosen preset. Returns a function that restores the old setting."""
+    ini, preset = reshade_ini(cfg), cfg.get("reshade_preset_path", "")
+    if not preset or not Path(preset).is_file():
+        log("ReShade: no preset chosen (Settings > Tools). Skipped.")
+        return lambda: None
+    if not ini.is_file():
+        log(f"ReShade: {ini.name} not found in the CS2 folder - install ReShade for cs2.exe first. Skipped.")
+        return lambda: None
+    old = ini.read_text(encoding="utf-8", errors="replace")
+    if re.search(r"(?mi)^PresetPath=.*$", old):
+        new = re.sub(r"(?mi)^PresetPath=.*$", lambda m: f"PresetPath={preset}", old)
+    else:
+        new = old + f"\n[GENERAL]\nPresetPath={preset}\n"
+    ini.write_text(new, encoding="utf-8")
+    log(f"ReShade: using preset {Path(preset).name}")
+    return lambda: ini.write_text(old, encoding="utf-8")
+
+
+# --------------------------------------------------------------- finalize
+
+def run(cmd: list[str]):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"Command failed: {' '.join(str(c) for c in cmd[:3])} ...\n{r.stderr[-1500:]}")
+
+
+def probe_duration(ffmpeg: str, path: Path) -> float:
+    r = subprocess.run([ffmpeg, "-i", str(path)], capture_output=True, text=True)
+    m = re.search(r"Duration:\s*(\d+):(\d+):(\d+\.\d+)", r.stderr)
+    if not m:
+        raise RuntimeError(f"Could not read the length of {path.name}")
+    h, mi, s = m.groups()
+    return int(h) * 3600 + int(mi) * 60 + float(s)
+
+
+def join_with_fades(ffmpeg: str, clips: list[Path], out: Path, cfg: dict):
+    t = float(cfg["transition_seconds"])
+    durs = [probe_duration(ffmpeg, c) for c in clips]
+    t = max(0.05, min(t, min(durs) / 2 - 0.05))
+    audio = cfg["record_audio"]
+    cmd = [ffmpeg, "-y"]
+    for c in clips:
+        cmd += ["-i", str(c)]
+    parts, v_prev, a_prev, acc = [], "[0:v]", "[0:a]", durs[0]
+    for i in range(1, len(clips)):
+        v_out, a_out = f"[v{i}]", f"[a{i}]"
+        parts.append(f"{v_prev}[{i}:v]xfade=transition=fade:duration={t}:offset={acc - t:.3f}{v_out}")
+        if audio:
+            parts.append(f"{a_prev}[{i}:a]acrossfade=d={t}{a_out}")
+        v_prev, a_prev, acc = v_out, a_out, acc + durs[i] - t
+    cmd += ["-filter_complex", ";".join(parts), "-map", v_prev]
+    cmd += shlex.split(cfg["video_args"])
+    if audio:
+        cmd += ["-map", a_prev, "-c:a", "aac", "-b:a", "192k"]
+    cmd.append(str(out))
+    run(cmd)
+
+
+def add_music(ffmpeg: str, video: Path, cfg: dict, log):
+    music = Path(cfg["music_path"])
+    if not music.is_file():
+        log(f"Music file not found, skipped: {music}")
+        return
+    vol = float(cfg["music_volume"])
+    out = video.with_name(video.stem + "_music.mp4")
+    if cfg["record_audio"]:
+        flt = (f"[1:a]volume={vol}[m];[0:a][m]amix=inputs=2:duration=first:dropout_transition=0[a]")
+    else:
+        flt = f"[1:a]volume={vol}[a]"
+    run([ffmpeg, "-y", "-i", str(video), "-stream_loop", "-1", "-i", str(music),
+         "-filter_complex", flt, "-map", "0:v", "-map", "[a]", "-c:v", "copy",
+         "-c:a", "aac", "-b:a", "192k", "-shortest", str(out)])
+    shutil.move(str(out), str(video))
+    log("Added background music.")
+
+
+def encode_take(ffmpeg: str, video: Path, audio: Path | None, out: Path, run_cfg: dict,
+                clip: dict | None, button_states: dict | None, work: Path, log):
+    """One recorded take -> one finished clip (audio muxed, effects applied)."""
+    st = run_cfg["style"]
+    W, H, fps = run_cfg["width"], run_cfg["height"], run_cfg["fps"]
+    opts = {**input_overlay.default_options(), **(st.get("inputs") or {})}
+    use_inputs = bool(opts["on"] and clip and button_states is not None)
+    has_fx = (effects.stretch_on(st) or effects.blur_factor(st, fps) > 1 or effects.grade_filters(st)
+              or effects.dof_params(st)[0] or use_inputs)
+    if not has_fx:                                   # nothing to apply: just add the audio
+        cmd = [ffmpeg, "-y", "-i", str(video)]
+        if audio:
+            cmd += ["-i", str(audio), "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest"]
+        else:
+            cmd += ["-c", "copy"]
+        run(cmd + [str(out)])
+        return
+
+    cmd = [ffmpeg, "-y", "-i", str(video)]
+    if audio:
+        cmd += ["-i", str(audio)]
+    idx = 1 + (1 if audio else 0)
+    mask_idx = overlay_idx = None
+    on, _strength, focus = effects.dof_params(st)
+    if on:
+        mask = work / "dof_mask.png"
+        effects.write_dof_mask(mask, W, H, focus)
+        cmd += ["-loop", "1", "-framerate", str(fps), "-i", str(mask)]
+        mask_idx, idx = idx, idx + 1
+
+    ow = oh = 0
+    if use_inputs:
+        ow, oh = input_overlay.overlay_size(opts, H)
+        cmd += ["-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{ow}x{oh}", "-framerate", str(fps), "-i", "pipe:0"]
+        overlay_idx, idx = idx, idx + 1
+
+    graph, label = effects.build_filter_graph(
+        st, W, H, fps, mask_index=mask_idx, overlay_index=overlay_idx,
+        overlay_xy=input_overlay.overlay_xy_expr(opts["corner"]),
+    )
+    cmd += ["-filter_complex", graph, "-map", label]
+    if audio:
+        cmd += ["-map", "1:a", "-c:a", "aac", "-b:a", "192k"]
+    cmd += shlex.split(run_cfg["video_args"]) + ["-shortest", str(out)]
+
+    err = (work / "ffmpeg_last.log").open("w")
+    if use_inputs:
+        dur = probe_duration(ffmpeg, video)
+        frames = int(dur * fps) + 3
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=err, stdout=subprocess.DEVNULL)
+        try:
+            input_overlay.stream_frames(
+                p.stdin, button_states, clip["steamid"], int(clip.get("rec_start_tick", clip["start_tick"])),
+                int(run_cfg.get("tickrate", 64)), fps, frames, opts, H,
+            )
+        except (BrokenPipeError, OSError):
+            pass
+        finally:
+            try:
+                p.stdin.close()
+            except OSError:
+                pass
+        rc = p.wait()
+    else:
+        rc = subprocess.run(cmd, stderr=err, stdout=subprocess.DEVNULL).returncode
+    err.close()
+    if rc != 0:
+        tail = (work / "ffmpeg_last.log").read_text(errors="replace")[-1500:]
+        raise RuntimeError(f"FFmpeg failed while applying effects to {video.name}:\n{tail}")
+
+
+def finalize(out_dir: Path, cfg: dict, log=print, progress=None) -> Path | None:
+    """
+    Build the finished videos from the takes in `out_dir`.
+    Settings come from the job (settings.json) so a re-run reproduces the same look;
+    paths (ffmpeg, ...) come from `cfg`.
+    """
+    out_dir = Path(out_dir)
+    sfile = out_dir / "settings.json"
+    run_cfg = dict(cfg)
+    if "style" not in run_cfg and sfile.exists():
+        saved = json.loads(sfile.read_text())
+        run_cfg = {**saved, **{k: cfg[k] for k in ("ffmpeg_path", "hlae_path") if k in cfg}}
+    elif "style" not in run_cfg:
+        run_cfg = make_run(cfg, None)
+    ffmpeg = find_ffmpeg(run_cfg)
+    say = progress or (lambda f, t: None)
+
+    takes = sorted(p for p in out_dir.glob("take*") if p.is_dir())
+    for extra in sorted(out_dir.glob("p[0-9]*"), key=lambda q: int(q.name[1:]) if q.name[1:].isdigit() else 0):
+        takes += sorted(p for p in extra.glob("take*") if p.is_dir())
+    if not takes:
+        raise RuntimeError(f"No take folders found in {out_dir}. Did the recording run?")
+
+    order, sequence, names, clip_meta, demo = [], [], {}, {}, None
+    sel_path = out_dir / "selection.json"
+    if sel_path.exists():
+        meta = json.loads(sel_path.read_text())
+        order = meta.get("recording_order", [])
+        sequence = meta.get("sequence", [])
+        names = meta.get("names", {})
+        clip_meta = {c["id"]: c for c in meta.get("clips", [])}
+        demo = meta.get("demo")
+        run_cfg["tickrate"] = meta.get("tickrate", 64)
+
+    work = out_dir / "work"
+    work.mkdir(exist_ok=True)
+    st = run_cfg["style"]
+
+    button_states = None
+    opts = {**input_overlay.default_options(), **(st.get("inputs") or {})}
+    if run_cfg["post"] and opts["on"] and demo and Path(demo).exists():
+        say(0.02, "Reading key presses from the demo")
+        log("Reading key presses from the demo ...")
+        fps, tr = run_cfg["fps"], run_cfg.get("tickrate", 64)
+        wanted = []
+        for i in range(len(takes)):
+            c = clip_meta.get(order[i]) if i < len(order) else None
+            if c:
+                a = int(c.get("rec_start_tick", c["start_tick"]))
+                wanted.append((c["steamid"], a, int(c["end_tick"]) + 2))
+        button_states = input_overlay.read_button_states(demo, wanted) if wanted else {}
+
+    final_dir = out_dir / "clips"
+    final_dir.mkdir(exist_ok=True)
+    by_id: dict[str, Path] = {}
+    produced: list[Path] = []
+    for i, take in enumerate(takes):
+        video = next(iter(sorted([*take.glob("*.mp4"), *take.glob("*.mov")])), None)
+        audio = next(iter(sorted(take.glob("*.wav"))), None)
+        if not video:
+            log(f"  skip {take.name}: no video file")
+            continue
+        cid = order[i] if i < len(order) else f"c{i + 1}"
+        label = re.sub(r"[^a-z0-9]+", "-", names.get(cid, "").lower()).strip("-")
+        out = final_dir / f"clip_{i + 1:02d}{'_' + label if label else ''}.mp4"
+        say(0.05 + 0.8 * i / len(takes), f"Encoding clip {i + 1} of {len(takes)}")
+        encode_take(ffmpeg, video, audio, out, run_cfg, clip_meta.get(cid), button_states, work, log)
+        by_id[cid] = out
+        produced.append(out)
+        log(f"  {out.name}")
+
+    # the final video follows the order from the sequencer, not the recording order
+    ordered = [by_id[c] for c in sequence if c in by_id] or produced
+    if not ordered:
+        return None
+    if not st.get("concat", True):
+        log(f"Done. Clips are in {final_dir}")
+        say(1.0, "Done")
+        return final_dir
+    highlight = out_dir / "highlight.mp4"
+    say(0.9, "Joining clips")
+    if len(ordered) == 1:
+        shutil.copy(ordered[0], highlight)
+    elif run_cfg["transition"] == "fade":
+        log("Joining clips with fades ...")
+        join_with_fades(ffmpeg, ordered, highlight, run_cfg)
+    else:
+        listfile = final_dir / "list.txt"
+        listfile.write_text("".join(f"file '{p.as_posix()}'\n" for p in ordered))
+        run([ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", str(listfile),
+             "-c", "copy", str(highlight)])
+    if run_cfg.get("music_path"):
+        add_music(ffmpeg, highlight, run_cfg, log)
+    shutil.rmtree(work, ignore_errors=True)
+    log(f"Done: {highlight}")
+    say(1.0, "Done")
+    return highlight
+
+
+# ------------------------------------------------------------ console log
+
+def read_console_log(cfg: dict, out_dir: Path, log) -> str:
+    """Copy CS2's console.log (written because of -condebug) next to the job and report what mirv_pov printed."""
+    src = Path(cfg["cs2_path"]) / "game" / "csgo" / "console.log"
+    if not src.is_file():
+        return ""
+    text = src.read_text(errors="replace")
+    (out_dir / "console.log").write_text(text[-400_000:], encoding="utf-8")
+    lines = text.splitlines()
+    hits = []
+    for n, line in enumerate(lines):
+        low = line.lower()
+        if "[cs-clipper] mirv_pov" in low:
+            hits += [l for l in lines[n + 1:n + 6] if "current value" in l.lower() or "mirv_pov" in l.lower()]
+        elif "unknown command" in low and ("mirv_pov" in low or "mirv_sky" in low):
+            hits.append(line)
+        elif "mirv_sky" in low and "[cs-clipper]" not in low and "echo" not in low:
+            hits.append(line)                     # whatever mirv_sky printed (errors, "material not found" ...)
+    hits = [h for h in hits if h.strip()]
+    if hits:
+        excerpt = "\n".join(dict.fromkeys(hits))
+        (out_dir / "mirv_pov_console.txt").write_text(excerpt, encoding="utf-8")
+        log("What CS2/HLAE printed about mirv_pov:\n  " + excerpt.replace("\n", "\n  "))
+        return excerpt
+    return ""
+
+
+# ------------------------------------------------------------------- job
+
+def plan_job(sel: dict, cfg: dict, style: dict | None, log=print) -> dict:
+    """
+    Work out everything about a job without starting the game.
+    sel = {"demo", "map", "tickrate", "clips": [...], "sequence": [ids in final order]}
+    Returns {run, clips, warnings, cfg_text, meta, seconds, est_bytes, out_name}
+    """
+    run_cfg = make_run(cfg, style)
+    tickrate = sel.get("tickrate", 64)
+    clips, warnings = prepare_clips(sel["clips"], tickrate, run_cfg["preroll_seconds"])
+    if not clips:
+        raise RuntimeError("Nothing to record - the sequence is empty.")
+    if Path(sel["demo"]).exists():
+        try:
+            lookup_user_ids(sel["demo"], clips)
+        except Exception as e:
+            warnings.append(f"Could not read slot numbers from the demo ({e}); using account-id spectating.")
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    first = re.sub(r"[^A-Za-z0-9]+", "", clips[0]["player"]) or "clips"
+    out_name = f"{Path(sel['demo']).stem}_{first}_{stamp}"
+    out_dir = Path(run_cfg["output_dir"]) / out_name
+    # The live-player HUD is chosen before a demo loads, so every player needs their own CS2 pass.
+    live = run_cfg["hud_style"] == "live"
+    groups: dict[str, list[dict]] = {}
+    for c in clips:
+        groups.setdefault(str(c["steamid"]) if live else "all", []).append(c)
+    passes = [{"no": i + 1, "clips": g, "cfg_text": build_cfg(sel, run_cfg, g, out_dir, i + 1)}
+              for i, g in enumerate(groups.values())]
+    clips = [c for ps in passes for c in ps["clips"]]          # recording order
+    cfg_text = ("\n// ================= next CS2 session =================\n\n").join(
+        (f"// ===== pass {ps['no']} of {len(passes)} =====\n" if len(passes) > 1 else "") + ps["cfg_text"] for ps in passes)
+    if len(passes) > 1:
+        warnings.append(f"{len(passes)} players in this sequence: CS2 will start {len(passes)} times "
+                        "(the live HUD can only follow one player per session).")
+    seconds = sum(c["end_tick"] - c["start_tick"] for c in clips) / tickrate
+    meta = {
+        "demo": sel["demo"], "map": sel.get("map"), "tickrate": tickrate,
+        "recording_order": [c["id"] for c in clips],
+        "sequence": sel.get("sequence") or [c["id"] for c in clips],
+        "names": {c["id"]: c.get("label", "") for c in clips},
+        "clips": clips,
+    }
+    return {"run": run_cfg, "clips": clips, "passes": passes, "warnings": warnings, "cfg_text": cfg_text, "meta": meta,
+            "seconds": seconds, "est_bytes": estimate_bytes(run_cfg, seconds), "out_name": out_name}
+
+
+def execute_job(plan: dict, log=print, should_stop=None, progress=None, safety: dict | None = None) -> Path | None:
+    """Write the script, start HLAE + CS2, wait for the recording, then encode."""
+    run_cfg, meta, cfg_text = plan["run"], plan["meta"], plan["cfg_text"]
+    say = progress or (lambda f, t: None)
+    out_dir = Path(run_cfg["output_dir"]) / plan["out_name"]
+    run_cfg["hlae_path"] = _fix_hlae_path(run_cfg["hlae_path"])
+    hook, cs2_exe, cmdline = launch_settings(run_cfg)
+
+    if not Path(meta["demo"]).exists():
+        raise RuntimeError(f"Demo not found: {meta['demo']}")
+    for label, p in (("HLAE", Path(run_cfg["hlae_path"])), ("CS2", cs2_exe)):
+        if not p.is_file():
+            raise RuntimeError(f"{label} not found at {p}. Fix the path in Settings.")
+    ver = file_version(run_cfg["hlae_path"])
+    if run_cfg["hud_style"] == "live" and ver and ver < MIN_HLAE:
+        log(f"Warning: HLAE {'.'.join(map(str, ver))} is older than {'.'.join(map(str, MIN_HLAE))}: it has no mirv_pov, "
+            "so the live HUD will not appear. Update HLAE or pick another HUD style.")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cfg_dir = Path(run_cfg["cs2_path"]) / "game" / "csgo" / "cfg"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    passes = plan.get("passes") or [{"no": 1, "clips": plan["clips"], "cfg_text": cfg_text}]
+    (cfg_dir / f"{CFG_NAME}.cfg").write_text(passes[0]["cfg_text"])
+    (out_dir / f"{CFG_NAME}.cfg").write_text(cfg_text)
+    (out_dir / "selection.json").write_text(json.dumps(meta, indent=2))
+    (out_dir / "settings.json").write_text(json.dumps(run_cfg, indent=2))
+    log(f"Wrote {cfg_dir / (CFG_NAME + '.cfg')}")
+
+    if not run_cfg["auto_launch"]:
+        log("auto-launch is off. In HLAE: Tools > Developer > Custom Loader, enter:")
+        log(f"  HookDLL     : {hook}\n  ProgramPath : {cs2_exe}\n  CommandLine : {cmdline}")
+        log(f"When CS2 closes, use Finalize on this folder:\n  {out_dir}")
+        return out_dir
+
+    if cs2_running():
+        raise RuntimeError("CS2 is already running. Close it first: the recording has to start CS2 itself "
+                           "so it can be launched with -insecure (VAC off).")
+    log(f"CS2 will be started with {SAFE_FLAG} (VAC is off for this session, so it cannot join VAC-secured servers).")
+    if safety is not None:
+        safety["insecure"] = "on"
+    restore = None
+    if run_cfg["style"].get("reshade", {}).get("on"):
+        restore = reshade_apply(run_cfg, log)
+    try:
+        cmd = [str(run_cfg["hlae_path"]), "-customLoader", "-noGui", "-autoStart",
+               "-hookDllPath", str(hook), "-programPath", str(cs2_exe), "-cmdLine", cmdline]
+        total = len(plan["clips"])
+        done_before = 0
+        finished = True
+        for ps in passes:
+            if len(passes) > 1:
+                log(f"CS2 session {ps['no']} of {len(passes)} ({ps['clips'][0]['player']})")
+            (cfg_dir / f"{CFG_NAME}.cfg").write_text(ps["cfg_text"])
+            say(0.07, "Launching CS2")
+            log("Launching HLAE ...")
+            started = time.time()
+            start_hlae(cmd, log)
+            stop_ev = threading.Event()
+            threading.Thread(target=verify_insecure, args=(run_cfg, started, log, safety, stop_ev), daemon=True).start()
+
+            def poll(ps=ps, base=done_before):
+                n = len([p for p in out_dir.rglob("take*") if p.is_dir()])
+                n = max(0, n)
+                say(0.1 + 0.7 * min(n, total) / total, f"Recording clip {min(n, total)} of {total}")
+
+            finished = wait_for_cs2(log, should_stop, on_poll=poll)
+            stop_ev.set()
+            read_console_log(run_cfg, out_dir, log)
+            if not finished:
+                break
+            done_before += len(ps["clips"])
+    finally:
+        if restore:
+            restore()
+    if finished:
+        log("Encoding with FFmpeg ...")
+        finalize(out_dir, run_cfg, log, say)
+    else:
+        log(f"Recording not finished. When it is, use Finalize on:\n  {out_dir}")
+    return out_dir
+
+
+def make_hud_test(clip: dict, tickrate=64) -> dict:
+    """A 4 second test clip of one player, so you can check the live-player HUD in a minute."""
+    first = int(clip.get("first_tick", clip["start_tick"] + 192))
+    s0 = max(int(clip["start_tick"]), first - 2 * tickrate)
+    c = {**clip, "id": "hudtest", "label": "HUD test", "start_tick": s0, "end_tick": s0 + 4 * tickrate,
+         "kills": 0, "weapons": [], "flags": []}
+    return {"demo": clip["demo"], "map": clip.get("map"), "tickrate": tickrate, "clips": [c], "sequence": ["hudtest"]}
+
+
+def run_job(sel: dict, cfg: dict, style: dict | None = None, log=print, dry_run=False,
+            should_stop=None, progress=None) -> Path | None:
+    plan = plan_job(sel, cfg, style, log)
+    for w in plan["warnings"]:
+        log("Warning: " + w)
+    run_cfg = plan["run"]
+    log(f"{len(plan['clips'])} clips, ~{plan['seconds']:.0f}s of footage at {run_cfg['width']}x{run_cfg['height']} "
+        f"@ {run_cfg['fps']} fps, HUD: {run_cfg['hud_style']}")
+    if dry_run:
+        hook, cs2_exe, cmdline = launch_settings(run_cfg)
+        dry = HERE / "dry_run"
+        dry.mkdir(exist_ok=True)
+        (dry / f"{CFG_NAME}.cfg").write_text(plan["cfg_text"])
+        log(f"[dry run] wrote {dry / (CFG_NAME + '.cfg')}")
+        log(plan["cfg_text"])
+        log("HLAE custom loader settings:")
+        log(f"  HookDLL     : {hook}\n  ProgramPath : {cs2_exe}\n  CommandLine : {cmdline}")
+        return None
+    return execute_job(plan, log, should_stop, progress)
+
+
+# --------------------------------------------------------------------- CLI
+
+def cmd_record(args):
+    cfg = load_config()
+    sel = json.loads(Path(args.selection).read_text())
+    for i, c in enumerate(sel["clips"]):  # older selection files: player data at the top level
+        c.setdefault("id", f"c{i + 1}")
+        c.setdefault("steamid", sel.get("steamid"))
+        c.setdefault("player", sel.get("player", "player"))
+    try:
+        run_job(sel, cfg, sel.get("style"), print, dry_run=args.dry_run)
+    except RuntimeError as e:
+        sys.exit(str(e))
+
+
+def cmd_finalize(args):
+    try:
+        finalize(Path(args.folder), load_config(), print)
+    except RuntimeError as e:
+        sys.exit(str(e))
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Record CS2 highlight clips via HLAE.")
+    sub = ap.add_subparsers(dest="command", required=True)
+    r = sub.add_parser("record", help="record a selection.json")
+    r.add_argument("selection")
+    r.add_argument("--dry-run", action="store_true", help="only generate the .cfg and print it")
+    r.set_defaults(func=cmd_record)
+    f = sub.add_parser("finalize", help="mux + join the takes in a recording folder")
+    f.add_argument("folder")
+    f.set_defaults(func=cmd_finalize)
+    args = ap.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

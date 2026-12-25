@@ -1,0 +1,16 @@
+__pycache__/
+config.json
+studio_state.json
+queue.json
+cache/
+browser_profile/
+recordings/
+dry_run/
+demos/
+*.dem
+*.dem.zst
+dist/
+build/
+map_images/
+app.log
+*.spec

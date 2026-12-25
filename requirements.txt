@@ -1,0 +1,7 @@
+demoparser2
+pandas
+numpy
+polars
+pyarrow
+zstandard
+pillow
