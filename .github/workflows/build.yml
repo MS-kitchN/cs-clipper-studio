@@ -26,18 +26,18 @@ jobs:
         run: python tools/build_exe.py
       - name: Zip
         shell: pwsh
-        run: Compress-Archive -Path dist/cs-clipper-studio -DestinationPath cs-clipper-studio-windows.zip
+        run: Compress-Archive -Path dist/cs-clipper-studio/* -DestinationPath cs-clipper-studio.zip
       - name: Checksum
         shell: pwsh
-        run: (Get-FileHash cs-clipper-studio-windows.zip -Algorithm SHA256).Hash.ToLower() + "  cs-clipper-studio-windows.zip" | Out-File -Encoding ascii SHA256SUMS.txt
+        run: (Get-FileHash cs-clipper-studio.zip -Algorithm SHA256).Hash.ToLower() + "  cs-clipper-studio.zip" | Out-File -Encoding ascii SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: cs-clipper-studio-windows
-          path: cs-clipper-studio-windows.zip
+          name: cs-clipper-studio
+          path: dist/cs-clipper-studio
       - name: Attach to the GitHub release (tag builds)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            cs-clipper-studio-windows.zip
+            cs-clipper-studio.zip
             SHA256SUMS.txt
