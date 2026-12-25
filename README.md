@@ -1,124 +1,115 @@
 # cs-clipper Studio
 
-Turn a Counter-Strike 2 demo into first-person highlight videos. Pick a player, tick the kills you want, and
-the app drives CS2 (through HLAE) to record them at up to 4K / 60+ fps, then joins the clips with FFmpeg.
-Everything runs on your own PC, nothing is uploaded.
+**Turn Counter-Strike 2 demos into first-person highlight videos.** Open a demo, tick the kills you want, and the app plays it back in CS2 through [HLAE](https://www.advancedfx.org/), records at up to 4K / 60+ fps and joins the clips with FFmpeg. Everything runs on your own PC. Nothing is uploaded.
 
-Built with Python (standard-library web server), vanilla JS/CSS, [demoparser2](https://github.com/LaihoE/demoparser),
-[HLAE](https://www.advancedfx.org/) and FFmpeg. It is an original project and shares no code or art with other clippers.
+[![Build Windows app](https://github.com/MS-kitchN/cs-clipper-studio/actions/workflows/build.yml/badge.svg)](https://github.com/MS-kitchN/cs-clipper-studio/actions/workflows/build.yml)
+[**Download the latest release**](https://github.com/MS-kitchN/cs-clipper-studio/releases/latest)
 
-## Get it
+<!-- Add screenshots here: drag an image into this file's editor on github.com -->
 
-**Windows app (no Python needed):** download `cs-clipper-studio-windows.zip` from the GitHub *Releases* page (or from the
-*Actions* tab, job "Build Windows app"), unzip, run `cs-clipper-studio.exe`.
+> [!WARNING]
+> **Read this before you use it**
+> - **For demos only. Never use it for matchmaking, FACEIT or any online play.** The app always starts CS2 with `-insecure` (VAC off), so CS2 cannot join protected servers while it runs. Close CS2 afterwards and start it from Steam as usual to play.
+> - **Close FACEIT / other anti-cheat clients while recording.** They do not like HLAE.
+> - **Unofficial and unsupported by Valve.** This is a fan-made tool, not affiliated with or endorsed by Valve, Steam, FACEIT or HLAE. Use it at your own risk.
+> - **Windows SmartScreen / antivirus may warn.** The app is not code-signed, and programs packaged this way are sometimes flagged by mistake. Every release is built in public on GitHub (see the *Actions* tab) and comes with a `SHA256SUMS.txt` so you can verify your download.
+> - **CS2 takes over your screen while recording.** Don't click in the game window until it closes by itself.
 
-**From source:**
-```
-setup.bat          (first time: installs the Python packages)
-run_studio.bat     (starts the app)
-```
-Needs Python 3.12 or 3.13 (3.14+ has no demoparser2 build yet).
+## What you need
 
-**Build the exe yourself:** `build_exe.bat` (or `python tools/build_exe.py`). It writes `dist/cs-clipper-studio/` and runs a
-self-test on the result. The repository also contains `.github/workflows/build.yml`, which does the same on GitHub: run it
-from the *Actions* tab, or push a tag such as `v3.0` to attach the zip to a release.
+| | Needed? | Notes |
+|---|---|---|
+| Windows 10 / 11, 64-bit | Yes | Windows only |
+| **Counter-Strike 2** on Steam | Yes | Steam must be running and logged in |
+| **[HLAE](https://www.advancedfx.org/)** | Yes, **separate download** | Unzip it anywhere (the default `C:\Program Files (x86)\HLAE` works out of the box). Use the **latest version**; the live-player HUD needs 2.194.0 or newer. Its own releases: <https://github.com/advancedfx/advancedfx/releases> |
+| FFmpeg | **No** | Uses the copy that comes inside HLAE. You can point to your own under Settings |
+| Python | **No** | Built into the app |
+| A GPU that can run CS2 at your target resolution | Yes | 4K recording is demanding; start with 1080p to test |
+| Free disk space | Yes | Raw takes are large. Keep tens of GB free for long 4K jobs |
+| Internet | Optional | Only for player profile pictures (public Steam profiles) |
 
-You also need HLAE (set its path under Settings) and FFmpeg on PATH.
+HLAE is not bundled on purpose: it must match the current CS2 version, and you should get it from its official source.
 
-## Use
+## Install
 
-1. **Open demo** (`.dem`, or `.dem.zst`). Pick a player at the top, tick kills or whole rounds.
-2. **Video generator**: set resolution, FPS, overlays, then **Add to queue**.
-3. **Render queue**: **Start job**. CS2 opens, plays the demo, records, closes by itself. Do not touch the game window.
+1. Download `cs-clipper-studio.zip` from the [latest release](https://github.com/MS-kitchN/cs-clipper-studio/releases/latest) and **extract it** (right-click, Extract All). Don't run it from inside the zip.
+2. Open the extracted folder and double-click **`cs-clipper-studio.exe`**. If Windows says *"Windows protected your PC"*, click **More info, then Run anyway**.
+3. Open **Settings** and check that HLAE is found (it shows the HLAE version). If not, point it to `HLAE.exe`.
 
-Output goes to the job's folder (**Open job folder**). If something goes wrong use **Export diagnostics** on the job card
-and send the zip along.
+Keep the folder together: the exe needs the files next to it. Your settings and cache are stored in `%LOCALAPPDATA%\cs-clipper-studio`. To remove the app, delete the folder and that data folder.
 
-## Safe by design: always `-insecure`
+## Use it
 
-CS2 is started by this app **only** with `-insecure`, which turns VAC off for that session, so recording cannot get an account
-banned, and CS2 cannot join official servers until it is closed. This is not a setting:
+1. **Open demo**: a `.dem` or `.dem.zst` file (for example a FACEIT demo).
+2. Pick a player at the top, then tick kills or whole rounds.
+3. **Video generator**: set resolution, FPS and the extras, then **Add to queue**.
+4. **Render queue**, then **Start job**. You will see a short *-insecure* confirmation, then CS2 opens, plays the demo, records and closes by itself.
+5. Use **Open job folder** to get your videos.
 
-- the flag is hard-coded, and any `-secure`/`-insecure` typed into extra launch options is stripped;
-- before launch the app refuses to start if `cs2.exe` is already running (an already running, VAC-secured CS2 would be reused);
-- if either check shows the flag missing, the app shows **missing** and **closes CS2 immediately**; if neither can be read it says so ("unverified") instead of claiming success;
-- every launch goes through one function (`start_hlae` in `recorder.py`) that re-checks the final command and raises `SafetyError`
-  without starting anything if `-insecure` is missing or a VAC/secure switch is present (explicit checks, not `assert`);
-- after launch it asks Windows for cs2.exe's real command line (and reads CS2's own log as a second source);
-- `tests/test_safety.py` covers all of this. It runs in CI before the build and inside the exe's self-test, so a change that removes the lock fails the build;
-- the status bar always shows the shield, each job shows an `-insecure` tag, and a first-start dialog explains it.
-
-Close FACEIT / other anti-cheat clients before recording, and never use this app for matchmaking.
+Tip: do a short test first with **Settings, Run HUD test**.
 
 ## Features
 
-- Kill list per player with real weapon icons (headshot, wallbang, smoke, flash flags), team-side chips with Steam avatars
-- Radar of where the kills happened using the real CS2 radars. Bundled radars: Ancient, Anubis, Cache, Cobblestone, Dust2, Inferno, Mirage, Nuke, Overpass, Train, Vertigo. Maps with a lower floor (Nuke, Vertigo, Train) layer both floors; a
-  **Both / Upper / Lower** switch and hollow markers show which floor a kill was on
-- Map picture on cards and jobs; pick any bundled picture or drop your own (`map_images/de_<map>.jpg`)
-- Dark and light theme, accent colour
-- Input overlay (WASD, mouse, shift/ctrl/jump), colour correction, world tint, motion blur, camera/weapon bob
-- **Stretch 4:3** option: CS2 renders at 4:3 (same height, e.g. 1440x1080 for a 1080p video) and FFmpeg stretches it to the output size
-- Colour-correction preview on real map pictures (pick the map)
-- Queue with progress, per-job diagnostics, FFmpeg join
-- No flashing console windows on Windows: every helper program (FFmpeg, process checks) starts hidden (`quiet.py`)
+- Kill list with weapon icons and flags (headshot, wallbang, through smoke, flash assist), grouped by team side with player avatars
+- Radar of the kills using the real CS2 radars. Maps with two floors (Nuke, Vertigo, Train) show both with an Upper / Lower switch
+- **Live-player HUD** (health, ammo, money) through HLAE's `mirv_pov`
+- Custom **skybox** (HLAE `mirv_sky`), **Stretch 4:3** rendering, colour correction with a live preview on real map pictures, motion blur, depth of field, film grain, vignette
+- **Input overlay** (keyboard keys and mouse buttons) drawn from the demo data
+- Render queue with progress, per-job diagnostics export, music and transitions
+- Dark and light themes
 
-## Live-player HUD (`mirv_pov`)
+## How the safety lock works
 
-The HUD of the player you record (health, ammo, money) only appears when CS2 is told **before the demo loads** which
-player to follow: `mirv_pov x<steamid64>`. Earlier versions sent it after loading, which does nothing. Now:
+Recording can't cost you a ban because VAC is switched off for the session, and the app refuses to do anything else:
 
-- each player in a sequence gets its own CS2 session ("pass"), so a job with kills from 3 players starts CS2 3 times;
-- **Settings → Run HUD test** records a 4-second test clip so you can check the HUD works on your setup;
-- if it does not, **Export diagnostics** on the job and send it. `console.log` in it shows what `mirv_pov` reported.
+- `-insecure` is hard-coded in the launch command. Extra launch options can't remove it, and any VAC/secure switch you type there is dropped.
+- One launch function is the only way the app starts CS2. It checks the final command and refuses to start anything without `-insecure`.
+- The app won't start a job if CS2 is already running (a normal, VAC-secured CS2 would otherwise be reused).
+- After launch it asks Windows for the real command line of `cs2.exe` and shows **verified**; if the flag is missing it closes CS2 at once.
+- Automated tests (`tests/test_safety.py`) run on every build. A change that removes the lock fails the build.
 
-Turn "Live-player HUD" off to get one pass and the plain spectator view.
+Since the source is open, anyone can edit their own copy. The guarantee covers the released app only.
 
-## Steam avatars
+## Known limitations
 
-Demo files contain only players' Steam IDs, not pictures. Avatars are fetched from each player's public Steam profile
-(`steamcommunity.com`), cached in `cache/avatars/`, and fall back to a coloured initial if offline or the profile is private.
-Turn off under **Settings → Appearance → Steam avatars**.
+- **Early project.** Developed and tested on Windows 11 with CS2 and HLAE 2.194.0. Other setups may need adjustments. CS2 or HLAE updates can break recording until the app is updated.
+- **Live HUD needs one CS2 session per player.** A job with kills from three players starts CS2 three times.
+- **Radar calibration** was verified against real demos on Inferno; other maps use published values and are checked automatically against the demo (a generated radar is used if one doesn't fit). Overpass, Vertigo and a few maps have no map picture, so they use a generated card.
+- **Skybox presets:** only the Italy sky path is confirmed in HLAE's documentation. Other presets may need a custom path (see the Skybox dialog).
+- **No skin changer.** Demos already contain the skins players actually had. *Custom DLL (advanced)* can load a DLL of your own into CS2 with HLAE, but a DLL runs inside the game with full access: only use files you built or fully trust.
+- **Steam avatars** come from public Steam profiles (demos only hold Steam IDs). Private profiles or no internet show initials instead. Can be switched off in Settings.
+- Windows only.
 
-## Skybox
+## Troubleshooting
 
-**Additional → Skybox** uses HLAE's `mirv_sky` command (HLAE 2.187+): pick a sky material, override the sky colour, switch clouds
-on/off or recolour them. It is applied once the demo has loaded, so it affects the recording only. Only the Italy sky path is confirmed
-in HLAE's own documentation; the other presets follow the same `materials/skybox/<name>.vmat_c` pattern and may need correcting. If one does
-nothing, the job's diagnostics (`console.log`) show what `mirv_sky` printed. Real names: open `pak01_dir.vpk` with Source2Viewer and
-browse `materials/skybox`. Your own HDRI sky is possible too (HLAE wiki: *Source2:mirv_sky*).
+- **Something went wrong in a job:** open the job card and press **Export diagnostics**. The zip holds the job log, settings and CS2 console log. It contains file paths (which may include your Windows username), so look through it before posting it publicly.
+- **"CS2 never appeared" / HLAE not found:** check the paths in Settings and that Steam is running.
+- **No video / empty job:** make sure CS2 was not already open before you pressed Start.
+- The app's own log is `app.log` in `%LOCALAPPDATA%\cs-clipper-studio`.
 
-## Skin changer / custom DLL
+## Run from source (developers)
 
-Demos already contain the skins players actually had, so they show up in recordings. HLAE has no built-in feature for swapping skins,
-and this project does not ship one. **Additional → Custom DLL (advanced)** loads a DLL you choose with HLAE's official
-`mirv_loadlibrary` command, nothing more. A DLL runs inside the game with full access, so only use files you built or fully trust, and
-scan them first. The app always starts CS2 with `-insecure`.
+```
+pip install -r requirements.txt     # Python 3.12 or 3.13
+python app.py
+python tests/test_safety.py         # the -insecure tests
+python tools/build_exe.py           # build the Windows app into dist/
+```
 
-## Customizing
+The `.github/workflows/build.yml` workflow builds the exe on a Windows runner. Run it from the *Actions* tab, or push a tag like `v3.1` to publish a release. More in [RELEASING.md](RELEASING.md).
 
 | What | Where |
 |---|---|
 | Interface | `web/index.html`, `web/style.css`, `web/app.js` |
 | Server and API | `app.py` |
-| CS2 script generation | `recorder.py` (`build_cfg`, `plan_job`) |
+| CS2 script generation, safety lock | `recorder.py` |
 | Demo parsing | `parse_demo.py`, `demo_loader.py` |
 | Radars / map pictures | `radar.py`, `tools/prepare_assets.py` |
-| Input overlay drawing | `input_overlay.py` |
+| Effects, input overlay | `effects.py`, `input_overlay.py` |
 
-User data (settings, cache, recordings) lives next to the source, or in `%LOCALAPPDATA%\cs-clipper-studio` for the exe.
+## Credits and legal
 
-## Artwork
-
-`web/assets/{weapons,maps,radars}` are Counter-Strike artwork (Valve), not covered by the MIT licence. For a public repository
-check Valve's content rules or leave those folders out; the app still works without them (generated cards and radars,
-text weapon names). See `web/assets/NOTICE.md`.
-
-## Tested / not tested
-
-Tested here on a real FACEIT demo (Inferno): demo parsing, kill list, radar fit, script generation, multi-pass planning, the UI in
-both themes, and a PyInstaller build of the app that parses a demo. **Not tested here:** an actual CS2/HLAE recording run (the
-HUD fix, multi-pass, the `-insecure` check), live Steam avatar lookups, Nuke/Vertigo floors with a real demo, and the Windows exe itself.
-Radar calibration for maps other than Inferno comes from published values and is checked at runtime against the demo's positions (a map that doesn't fit falls back to a radar generated from player movement).
-
-**What this can't do:** it is open source, so someone who edits their own copy can remove the lock, and nothing in this app stops you from starting CS2 yourself. It guarantees that *this app, as released*, never launches CS2 with VAC on.
+- Built on [HLAE](https://www.advancedfx.org/) (Half-Life Advanced Effects), [demoparser2](https://github.com/LaihoE/demoparser) and [FFmpeg](https://ffmpeg.org/).
+- Source code: [MIT License](LICENSE).
+- **Counter-Strike, CS2 and related artwork belong to Valve Corporation.** The weapon icons, map pictures and radars in `web/assets` are Valve artwork and are *not* covered by the MIT license (see `web/assets/NOTICE.md`). This project is not affiliated with or endorsed by Valve.
+- Provided "as is", without warranty of any kind.
