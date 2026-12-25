@@ -196,17 +196,35 @@ def blur_factor(style: dict, fps: int) -> int:
 
 
 def stretch_on(style: dict) -> bool:
-    """True when CS2 should render 4:3 and the video be stretched to the (wider) output size."""
-    try:
-        return bool(style.get("stretch43")) and int(style["width"]) / int(style["height"]) > 1.4
-    except (KeyError, ValueError, ZeroDivisionError):
-        return False
+    """True when the "Stretch 4:3" option is ticked."""
+    return bool(style.get("stretch43"))
+
+
+def _even(x: float) -> int:
+    return (round(x) // 2) * 2
+
+
+def sizes(style: dict) -> tuple[tuple[int, int], tuple[int, int]]:
+    """((render_w, render_h), (out_w, out_h)): what CS2 draws at, and the size of the finished video.
+
+    Without stretching both are the chosen width x height. With "Stretch 4:3" CS2 always draws 4:3:
+      - a wide size (1920x1080): CS2 draws 1440x1080, the video is stretched to 1920x1080
+      - a 4:3 size (1440x1080):  CS2 draws 1440x1080, the video is stretched to 1920x1080 (height x 16/9)
+    """
+    w, h = int(style["width"]), int(style["height"])
+    if not stretch_on(style):
+        return (w, h), (w, h)
+    if w / h > 1.4:
+        return (_even(h * 4 / 3), h), (w, h)
+    return (w, h), (_even(h * 16 / 9), h)
 
 
 def render_size(style: dict) -> tuple[int, int]:
-    """Resolution CS2 itself draws at: the output size, or the 4:3 box of the same height when stretching."""
-    w, h = int(style["width"]), int(style["height"])
-    return ((round(h * 4 / 3) // 2) * 2, h) if stretch_on(style) else (w, h)
+    return sizes(style)[0]
+
+
+def output_size(style: dict) -> tuple[int, int]:
+    return sizes(style)[1]
 
 
 def needs_post(style: dict) -> bool:

@@ -457,6 +457,12 @@ async function addSelectedToSequence() {
 }
 
 // ------------------------------------------------------------ generator tab
+const stretchNote = st => {
+  const w = +st.width, h = +st.height, ev = x => Math.round(x) - (Math.round(x) % 2);
+  if (!st.stretch43) return 'CS2 draws 4:3, the video is stretched to 16:9';
+  const [rw, ow] = w / h > 1.4 ? [ev(h * 4 / 3), w] : [w, ev(h * 16 / 9)];
+  return `CS2 draws ${rw}\u00d7${h}, video stretched to ${ow}\u00d7${h}`;
+};
 const RES = { '1080p': [1920, 1080], '1440p': [2560, 1440], '4K': [3840, 2160] };
 const BLUR_OPTS = [[0, 'Off'], [300, '300 FPS'], [600, '600 FPS'], [900, '900 FPS']];
 function renderGenerator() {
@@ -486,7 +492,7 @@ function renderGenerator() {
         <label class="check"><input type="checkbox" data-k="style.close_cs2"> Close CS2 after render</label>
         <label class="check"><input type="checkbox" data-live> Live-player HUD <span class="muted">(like a real player)</span></label>
         <label class="check"><input type="checkbox" data-k="style.concat"> Concatenate sequences into one video</label>
-        <label class="check" title="CS2 renders at 4:3 (same height) and the video is stretched to the size above, like a stretched-resolution player's screen."><input type="checkbox" data-k="style.stretch43"> Stretch 4:3 <span class="muted">(CS2 renders ${Math.round(st.height * 4 / 3 / 2) * 2}×${st.height}, stretched to ${st.width}×${st.height})</span></label>
+        <label class="check" title="CS2 always renders at 4:3 and the video is stretched to 16:9, like a stretched-resolution player's screen."><input type="checkbox" data-k="style.stretch43"> Stretch 4:3 <span class="muted" id="stretch-note">(${stretchNote(st)})</span></label>
         <label class="check"><input type="checkbox" data-k="style.trueview"> TrueView <span class="pill warn" title="CS2 only applies TrueView when the demo was recorded on the same game version.">\u26a0</span></label>
       </div>
       <div class="card"><h3>Additional</h3><div class="col" style="gap:8px">
@@ -508,7 +514,7 @@ function renderGenerator() {
         <label class="field">Record audio<select data-k="style.record_audio" data-bool><option value="true">Yes</option><option value="false">No</option></select></label>
       </div></div></details>
     <div class="card flush" id="seqcard"></div>`;
-  wire(body, k => { if (k === 'style.inputs.on') updateInputPreview(); persist(); });
+  wire(body, k => { if (k === 'style.inputs.on') updateInputPreview(); if (/^style\.(stretch43|width|height)$/.test(k)) $('#stretch-note', body).textContent = `(${stretchNote(st)})`; persist(); });
   const live = $('[data-live]', body); live.checked = st.hud_style === 'live';
   live.onchange = () => { st.hud_style = live.checked ? 'live' : (st.hud_style === 'live' ? 'spectator' : st.hud_style); persist(); };
   $$('[data-res]', body).forEach(b => b.onclick = () => { [st.width, st.height] = RES[b.dataset.res]; persist(); renderGenerator(); });

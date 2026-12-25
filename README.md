@@ -1,6 +1,6 @@
 # cs-clipper Studio
 
-**You should not have to pay to have nice clips,** Open a demo, tick the kills you want, and the app plays it back in CS2 through [HLAE](https://www.advancedfx.org/), records at up to 4K / 60+ fps and joins the clips with FFmpeg. Everything runs on your own PC. Nothing is uploaded.
+**Turn Counter-Strike 2 demos into first-person highlight videos.** Open a demo, tick the kills you want, and the app plays it back in CS2 through [HLAE](https://www.advancedfx.org/), records at up to 4K / 60+ fps and joins the clips with FFmpeg. Everything runs on your own PC. Nothing is uploaded.
 
 [![Build Windows app](https://github.com/MS-kitchN/cs-clipper-studio/actions/workflows/build.yml/badge.svg)](https://github.com/MS-kitchN/cs-clipper-studio/actions/workflows/build.yml)
 [**Download the latest release**](https://github.com/MS-kitchN/cs-clipper-studio/releases/latest)
@@ -53,7 +53,7 @@ Tip: do a short test first with **Settings, Run HUD test**.
 - Kill list with weapon icons and flags (headshot, wallbang, through smoke, flash assist), grouped by team side with player avatars
 - Radar of the kills using the real CS2 radars. Maps with two floors (Nuke, Vertigo, Train) show both with an Upper / Lower switch
 - **Live-player HUD** (health, ammo, money) through HLAE's `mirv_pov`
-- Custom **skybox** (HLAE `mirv_sky`), **Stretch 4:3** rendering, colour correction with a live preview on real map pictures, motion blur, depth of field, film grain, vignette
+- Custom **skybox** (HLAE `mirv_sky`), **Stretch 4:3** rendering (CS2 draws 4:3, e.g. 1440x1080, and the video is stretched to 16:9), colour correction with a live preview on real map pictures, motion blur, depth of field, film grain, vignette
 - **Input overlay** (keyboard keys and mouse buttons) drawn from the demo data
 - Render queue with progress, per-job diagnostics export, music and transitions
 - Dark and light themes

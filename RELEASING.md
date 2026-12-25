@@ -15,14 +15,14 @@ You do this once; after that a new version is "commit, then tag".
 1. On github.com open your repository, tab **Actions**. If it asks to enable workflows, accept.
 2. Left side: **Build Windows app**, then **Run workflow** (green button), **Run workflow** again.
 3. Wait 5 to 15 minutes. A green tick means it worked (the build includes a self-test of the finished app and the `-insecure` safety tests).
-4. Click the finished run, scroll to **Artifacts**, download `cs-clipper-studio-windows`. Unzip it, run `cs-clipper-studio.exe`.
+4. Click the finished run, scroll to **Artifacts**, download `cs-clipper-studio`. Unzip it, run `cs-clipper-studio.exe`.
    Windows SmartScreen will say "unknown publisher" (the app is not code-signed): **More info > Run anyway**.
 5. If the run is red: open it, click the red step, copy the last 50 lines of the log and send them to Claude.
 
 ## 3. Publish a release people can download
 1. Repository > **Releases** > **Draft a new release**.
 2. **Choose a tag**, type `v3.0`, click **Create new tag: v3.0 on publish**. Title: `cs-clipper Studio 3.0`. Add a few lines of notes.
-3. **Publish release.** The build starts by itself and, after 5 to 15 minutes, attaches `cs-clipper-studio-windows.zip` and `SHA256SUMS.txt` to the release.
+3. **Publish release.** The build starts by itself and, after 5 to 15 minutes, attaches `cs-clipper-studio.zip` and `SHA256SUMS.txt` to the release.
 4. Next version: change code, commit and push in GitHub Desktop, make a new release with tag `v3.1`.
 
 ## 4. Make it public and presentable
