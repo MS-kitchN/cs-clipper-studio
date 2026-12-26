@@ -894,18 +894,23 @@ function sliderNum(el) {
   n.type = 'number'; n.className = 'snum'; n.min = el.min; n.max = el.max; n.step = el.step && el.step !== 'any' ? el.step : '1'; n.value = el.value;
   n.title = 'Click to type an exact value';
   out.replaceWith(n); el._num = n;
+  const free = 'free' in el.dataset;       // free sliders take any number: the slider range grows to fit it
+  if (free) { n.removeAttribute('min'); n.removeAttribute('max'); }
   n.onchange = () => {
-    const v = Math.min(+el.max, Math.max(+el.min, parseFloat(n.value)));
-    if (!Number.isNaN(v)) { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); }
-    n.value = el.value;
+    let v = parseFloat(n.value);
+    if (Number.isNaN(v)) { n.value = el.value; return; }
+    if (free) { if (v > +el.max) el.max = v; if (v < +el.min) el.min = v; } else v = Math.min(+el.max, Math.max(+el.min, v));
+    el.value = v; el.dispatchEvent(new Event('input', { bubbles: true }));
+    n.value = free ? v : el.value;
   };
   n.onkeydown = e => { if (e.key === 'Enter') { n.onchange(); n.blur(); } e.stopPropagation(); };
   return n;
 }
-const showVal = (el, v) => { const n = el.type === 'range' ? sliderNum(el) : null; if (n) { n.value = v; return; } const o = el.closest('.slider')?.querySelector('output'); if (o) o.textContent = v; };
+const showVal = (el, v) => { if ('free' in el.dataset && el.type === 'range') { if (+v > +el.max) el.max = v; if (+v < +el.min) el.min = v; el.value = v; } const n = el.type === 'range' ? sliderNum(el) : null; if (n) { n.value = v; return; } const o = el.closest('.slider')?.querySelector('output'); if (o) o.textContent = v; };
 function wire(root, onChange) {
   $$('[data-k]', root).forEach(el => {
     const k = el.dataset.k, v = get(S, k);
+    if ('free' in el.dataset && el.type === 'range' && v != null && v !== '') { if (+v > +el.max) el.max = v; if (+v < +el.min) el.min = v; }
     if (el.type === 'checkbox') el.checked = !!v;
     else if (el.type === 'radio') el.checked = String(v) === el.value;
     else el.value = v ?? '';
@@ -1043,7 +1048,8 @@ function cameraDialog() {
   const cam = S.style.camera;
   if (!cam.vm_hand) cam.vm_hand = 'default';
   S.vmWeapon = S.vmWeapon || 'ak47';
-  const vsl = (k, label, hint, a, b, step) => `<div class="vmrow"><div class="vmh"><code>${label}</code><span>${hint}</span></div><div class="slider"><input type="range" data-k="style.camera.${k}" min="${a}" max="${b}" step="${step}"><output></output></div></div>`;
+  // the sliders only start at a sensible range: typing a number outside it is allowed and widens the slider (HLAE does not cap these)
+  const vsl = (k, label, hint, a, b, step) => `<div class="vmrow"><div class="vmh"><code>${label}</code><span>${hint}</span></div><div class="slider"><input type="range" data-free data-k="style.camera.${k}" min="${a}" max="${b}" step="${step}"><output></output></div></div>`;
   modal({
     title: 'Camera and weapon', wide: true, onClose: () => { persist(); S.tab === 'gen' && renderGenerator(); },
     body: `<div class="note info" style="margin-bottom:14px">These set CS2 console variables before the first clip. If a value has no effect, the game may clamp it.</div>
@@ -1056,16 +1062,16 @@ function cameraDialog() {
       <label class="check"><input type="checkbox" data-k="style.camera.recoil"><b>Weapon recoil</b> <span class="muted">(visual kick of the weapon model)</span></label>
       <label class="check" style="margin-top:14px"><input type="checkbox" data-k="style.camera.vm_on"><b>Custom viewmodel</b></label>
       <div class="vm" id="vm-box">
-        <div class="vm-left"><div class="vm-view" id="vm-view"><div class="vm-cross"></div><div class="vm-arm" id="vm-arm"></div><div class="vm-gun" id="vm-gun"><span class="wi" id="vm-icon"></span></div></div>
-          <div class="vm-weps" id="vm-weps">${VM_WEAPONS.map(([f, n]) => `<button class="btn sm" data-w="${f}">${n}</button>`).join('')}</div>
-          <div class="muted" style="font-size:11px;margin-top:8px">Schematic preview: a flat weapon picture moved and scaled by your numbers, so you can see what each one does. CS2 itself has the final say on how it looks.</div></div>
+        <div class="vm-left"><div class="vm-view" id="vm-view"><canvas id="vm-gl" class="vm-gl"></canvas><div class="vm-cross"></div><div class="vm-arm" id="vm-arm"></div><div class="vm-gun" id="vm-gun"><span class="wi" id="vm-icon"></span></div></div>
+          <div class="vm-weps" id="vm-weps">${VM_WEAPONS.map(([f, n]) => `<button class="btn sm" data-w="${f}">${n}</button>`).join('')}<button class="btn sm" id="vm-inspect" style="margin-left:auto">Inspect</button></div>
+          <div class="muted" id="vm-note" style="font-size:11px;margin-top:8px"></div></div>
         <div class="vm-right">
           <div class="vmlabel">Presets</div><div class="vm-btns" id="vm-presets">${Object.entries(VM_PRESETS).map(([k, v]) => `<button class="btn sm" data-p="${k}">${v[0]}</button>`).join('')}<span class="muted" id="vm-custom">Custom</span></div>
           <div class="vmlabel">Hand <code>cl_prefer_lefthanded</code></div><div class="vm-btns" id="vm-hand"><button class="btn sm" data-h="default">Leave as is</button><button class="btn sm" data-h="right">Right</button><button class="btn sm" data-h="left">Left</button></div>
-          ${vsl('vm_fov', 'viewmodel_fov', 'higher = gun smaller, more screen', 54, 68, 1)}
-          ${vsl('vm_x', 'viewmodel_offset_x', '+ right / \u2212 left', -2, 2.5, 0.1)}
-          ${vsl('vm_y', 'viewmodel_offset_y', '+ away / \u2212 closer', -2, 2, 0.1)}
-          ${vsl('vm_z', 'viewmodel_offset_z', '+ up / \u2212 down', -2, 2, 0.1)}
+          ${vsl('vm_fov', 'viewmodel_fov', 'higher = gun smaller, more screen', 30, 140, 1)}
+          ${vsl('vm_x', 'viewmodel_offset_x', '+ right / \u2212 left', -10, 10, 0.1)}
+          ${vsl('vm_y', 'viewmodel_offset_y', '+ away / \u2212 closer', -10, 10, 0.1)}
+          ${vsl('vm_z', 'viewmodel_offset_z', '+ up / \u2212 down', -10, 10, 0.1)}
           <button class="btn sm" id="vm-reset">Reset to CS2 default</button></div></div>`,
     actions: [{ label: 'Confirm', primary: true }],
     onOpen: mm => {
@@ -1079,13 +1085,23 @@ function cameraDialog() {
       $$('#vm-presets [data-p]', root).forEach(b => b.onclick = () => fill(VM_PRESETS[b.dataset.p].slice(1)));
       $$('#vm-hand [data-h]', root).forEach(b => b.onclick = () => { cam.vm_hand = b.dataset.h; if (b.dataset.h !== 'default') { cam.vm_on = true; $('[data-k="style.camera.vm_on"]', root).checked = true; } persist(); sync(); });
       $('#vm-reset', root).onclick = () => fill(VM_DEFAULT);
+      root._gl = typeof VmGL !== 'undefined' ? VmGL.create($('#vm-gl', root)) : null;
+      $('#vm-view', root).classList.toggle('gl', !!root._gl);
+      $('#vm-note', root).textContent = root._gl
+        ? 'Simple 3D preview drawn by this app with the same kind of camera as the game (FOV and offsets). The weapon and arms are plain shapes, not CS2 models, so it shows how your numbers move and scale the weapon. CS2 itself has the final say.'
+        : 'Schematic preview (your browser has no WebGL): a flat weapon picture moved and scaled by your numbers. CS2 itself has the final say.';
+      $('#vm-inspect', root).onclick = () => { const t0 = performance.now(); const step = now => { const k = Math.min(1, (now - t0) / 2200); drawVm(root, k < 1 ? k : 0); if (k < 1) requestAnimationFrame(step); }; requestAnimationFrame(step); };
       sync();
     },
   });
 }
 // the schematic: gun size follows the FOV, its position follows the three offsets (right-handed; mirrored for the left hand)
-function drawVm(root) {
+function drawVm(root, inspect = 0) {
   const cam = S.style.camera, view = $('#vm-view', root), gun = $('#vm-gun', root), icon = $('#vm-icon', root);
+  if (root._gl) {                                              // the 3D preview (web/vmview.js)
+    root._gl.draw({ fov: +cam.vm_fov || 68, x: +cam.vm_x || 0, y: +cam.vm_y || 0, z: +cam.vm_z || 0, hand: cam.vm_hand === 'left' ? 'left' : 'right', weapon: S.vmWeapon, inspect });
+    return;
+  }
   const W = view.clientWidth, H = view.clientHeight, m = S.wm?.[S.vmWeapon] || [80, 32];
   const h = Math.max(22, H * 0.2), w = h * m[0] / m[1];
   const target = Math.min(W * 0.62, H * 0.52 * m[0] / m[1]);           // on-screen length of the gun at fov 68

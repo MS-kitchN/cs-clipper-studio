@@ -47,7 +47,7 @@ WEB = paths.RES_DIR / "web"
 STATE_FILE = HERE / "studio_state.json"
 QUEUE_FILE = HERE / "queue.json"
 PORT = 8765
-VERSION = "3.3"
+VERSION = "3.4"
 
 LOCK = threading.RLock()
 
@@ -754,7 +754,7 @@ def selftest() -> int:
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     port = httpd.server_address[1]
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    for url in ("/", "/web/app.js", "/web/skins.js", "/web/assets/items.json", "/web/assets/weapons/manifest.json", "/web/assets/radars/de_inferno.png",
+    for url in ("/", "/web/app.js", "/web/skins.js", "/web/vmview.js", "/web/assets/items.json", "/web/assets/weapons/manifest.json", "/web/assets/radars/de_inferno.png",
                 "/web/assets/maps/de_inferno.webp", "/api/state", "/api/maps"):
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{port}{url}", timeout=10) as r:
