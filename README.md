@@ -2,8 +2,6 @@
 
 **Turn Counter-Strike 2 demos into first-person highlight videos.** Open a demo, tick the kills you want, and the app plays it back in CS2 through [HLAE](https://www.advancedfx.org/), records at up to 4K / 60+ fps and joins the clips with FFmpeg. Everything runs on your own PC. Nothing is uploaded.
 
-**No one has to pay for nice looking clips.**
-
 [![Build Windows app](https://github.com/MS-kitchN/cs-clipper-studio/actions/workflows/build.yml/badge.svg)](https://github.com/MS-kitchN/cs-clipper-studio/actions/workflows/build.yml)
 [**Download the latest release**](https://github.com/MS-kitchN/cs-clipper-studio/releases/latest)
 
@@ -63,6 +61,7 @@ Tip: do a short test first with **Settings, Run HUD test**.
 - **X-Ray**: CS2's spectator outline through walls, recolourable per team. (CS2 and HLAE offer no solid-fill or skeleton X-ray, so none is faked)
 - **Player voices**: plays the voice chat if the demo contains it (needs *Record audio*)
 - **Environment**: falling snow, blizzard, rain, embers or dust motes, plus fog and lightning flashes, with a live preview on map pictures. These are drawn over the finished video by the app itself (they also cover the HUD and do not hide behind walls)
+- **Killfeed colours** by team, or by the watched player against the enemy; **viewmodel** editor with a live schematic preview, presets and hand; slider values can be typed in; colour changes show live in the overlay preview; a slim, long mouse shape
 - **Skin changer**: pick knife, gloves, agents and gun finishes (wear, pattern, StatTrak, name tag) per player in the app. It writes them into the free DemoTools2 DLL's config before each render, so you never open its menu (the DLL is not included, you download it yourself)
 - **Input overlay** (keyboard keys and mouse buttons) drawn from the demo data, with presets and custom colours, border thickness, corner rounding and mouse shape
 - Render queue with progress, per-job diagnostics export, music and transitions

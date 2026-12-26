@@ -130,6 +130,14 @@ def _bounds(xs, ys, pad=0.07):
     return [float(cx - span / 2), float(cx + span / 2), float(cy - span / 2), float(cy + span / 2)]
 
 
+RADAR_VERSION = 2          # bump when render_radar looks different: cached generated radars are redrawn once
+
+
+def _upscale(a, size):
+    """Smooth enlargement of a float picture (0..1): contours are cut at full size, so they stay clean."""
+    return np.clip(np.asarray(Image.fromarray(a.astype("float32"), "F").resize((size, size), Image.BICUBIC)), 0, 1)
+
+
 def render_radar(xs, ys, out_png: Path, size: int = 1024) -> list[float]:
     """
     Write a transparent PNG (light areas = walked ground) and return the world bounds
@@ -146,14 +154,17 @@ def render_radar(xs, ys, out_png: Path, size: int = 1024) -> list[float]:
     img = Image.fromarray(np.clip(np.log1p(hist) / max(np.log1p(hist).max(), 1e-6) * 255, 0, 255).astype("uint8"))
     soft = np.asarray(img.filter(ImageFilter.GaussianBlur(1.7)), dtype=float) / 255.0
     soft = soft / max(soft.max(), 1e-6)
-    walk = np.clip((soft - 0.035) / 0.07, 0, 1)                    # walkable mask (soft edge)
-    rim = np.clip(walk - np.asarray(Image.fromarray((walk * 255).astype("uint8")).filter(ImageFilter.GaussianBlur(1.6)), dtype=float) / 255.0, 0, 1)
-    shade = 0.30 + 0.35 * np.clip(soft, 0, 1) ** 0.5               # busier ground is a little brighter
+    # everything below is done at the final size (the old version cut the shapes at 320 px and enlarged them: blocky)
+    big = _upscale(soft, size)
+    walk = np.clip((big - 0.035) / 0.07, 0, 1)                      # walkable mask (soft edge)
+    blur = Image.fromarray((walk * 255).astype("uint8")).filter(ImageFilter.GaussianBlur(1.6 * size / n))
+    rim = np.clip(walk - np.asarray(blur, dtype=float) / 255.0, 0, 1)
+    shade = 0.30 + 0.35 * np.clip(big, 0, 1) ** 0.5                 # busier ground is a little brighter
     alpha = np.clip(walk * shade + rim * 1.6, 0, 1)
-    rgba = np.zeros((n, n, 4), dtype="uint8")
+    rgba = np.zeros((size, size, 4), dtype="uint8")
     rgba[..., :3] = 235
     rgba[..., 3] = (alpha * 255).astype("uint8")
-    Image.fromarray(rgba, "RGBA").resize((size, size), Image.LANCZOS).save(out_png)
+    Image.fromarray(rgba, "RGBA").save(out_png)
     return b
 
 

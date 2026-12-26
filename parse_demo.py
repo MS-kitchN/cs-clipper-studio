@@ -205,6 +205,7 @@ def build_clips(kills, rounds, pad_seconds=3.0, max_gap_seconds=12.0):
             clips.append({
                 "player": run[0]["attacker"],
                 "steamid": steamid,
+                "team": run[0].get("attacker_team"),          # 2 = T, 3 = CT in this round (used by the killfeed colours)
                 "round": rnd,
                 "game_round": bounds[rnd].get("game_round", rnd),
                 "kills": n,

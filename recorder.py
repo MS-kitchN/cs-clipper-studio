@@ -120,6 +120,7 @@ DEFAULT_STYLE = {
     # in-game elements (HLAE mirv_colors / mirv_deathmsg / mirv_noflash); every group is off until ticked
     "elements": {
         "killfeed": {"on": False, "t": "#e8a33d", "ct": "#5d9cec",
+                     "mode": "team", "mine": "#5ad17a", "enemy": "#e5483b",   # mode "relative": watched player's team vs the enemy team
                      "look_on": False, "border": "#ffd23f", "background": "#000000", "background_alpha": 60,
                      "local_background": "#000000", "local_alpha": 75},
         "smoke": {"on": False, "t": "#e8a33d", "ct": "#5d9cec"},
@@ -195,7 +196,7 @@ def element_commands(style: dict) -> list[str]:
     out: list[str] = []
 
     kf = el.get("killfeed") or {}
-    if kf.get("on"):
+    if kf.get("on") and kf.get("mode") != "relative":          # "relative" is sent per clip, see killfeed_relative()
         for side in ("t", "ct"):
             c = _col(kf.get(side))
             if c:
@@ -252,6 +253,23 @@ def xray_commands(style: dict) -> list[str]:
     if xr.get("hide_smoke"):
         out += ["mirv_glow projectiles smokes T 0", "mirv_glow projectiles smokes CT 0"]
     return out
+
+
+def killfeed_relative(style: dict, team) -> list[str]:
+    """
+    Killfeed colours seen from the watched player: his team gets one colour, the enemy team another, so the kills
+    he makes read as "his colour kills the other colour". HLAE colours killfeed names per team (mirv_deathmsg colors t|ct),
+    so this is that command with the two colours swapped to suit the team the watched player is on in this clip
+    (team 2 = T, 3 = CT). Teammates of the watched player share his colour. Unknown team = nothing.
+    """
+    kf = ((style or {}).get("elements") or {}).get("killfeed") or {}
+    if not kf.get("on") or kf.get("mode") != "relative" or team not in (2, 3):
+        return []
+    mine, enemy = _col(kf.get("mine")), _col(kf.get("enemy"))
+    if not mine or not enemy:
+        return []
+    t_col, ct_col = (mine, enemy) if team == 2 else (enemy, mine)
+    return [f"mirv_deathmsg colors t {t_col}", f"mirv_deathmsg colors ct {ct_col}"]
 
 
 def full_style(style: dict | None) -> dict:
@@ -549,6 +567,10 @@ def build_cfg(sel: dict, cfg: dict, clips: list[dict], out_dir: Path, pass_no: i
                 add(f'mirv_cmd addAtTick {jump + 6} "demoui"')
         for retry in (0, 8, 16):                # repeat in case the game re-targets the camera
             add(f'mirv_cmd addAtTick {setup + retry} "{spec}"')
+        rel = killfeed_relative(style, c.get("team"))
+        if rel:                                 # killfeed colours from this clip's watched player (his team can change at half time)
+            for retry in (1, 9):
+                add(f'mirv_cmd addAtTick {setup + retry} "{"; ".join(rel)}"')
         if xray:                                # glow colours refresh when the spectated player changes
             add(f'mirv_cmd addAtTick {setup + 20} "{"; ".join(xray)}"')
         add(f'mirv_cmd addAtTick {start} "mirv_streams record start"')

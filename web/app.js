@@ -314,10 +314,9 @@ function renderStudio() {
 // ------------------------------------------------------------ players tab
 const playerOf = sid => S.demo.players.find(p => p.steamid === sid);
 const roundOf = n => S.demo.rounds.find(r => r.round === n);
-const avatar = (name, sid, size = 24) => {
-  const t = sid && S.side[sid];
+const avatar = (name, sid, size = 24) => {      // Steam picture on a coloured initial (no team ring: sides swap at half time)
   const img = sid && S.cfg?.steam_avatars !== false ? `<img src="/api/avatar/${sid}" alt="" loading="lazy" onerror="this.remove()">` : '';
-  return `<span class="avatar ${t === 2 ? 't' : t === 3 ? 'ct' : ''}" style="--s:${size}px;background:hsl(${hue(name || '?')} 40% 36%)"><b>${esc((name || '?')[0].toUpperCase())}</b>${img}</span>`;
+  return `<span class="avatar" style="--s:${size}px;background:hsl(${hue(name || '?')} 40% 36%)"><b>${esc((name || '?')[0].toUpperCase())}</b>${img}</span>`;
 };
 function computeSides() {          // which side each player started on (majority of their early kills/deaths)
   const cnt = {};
@@ -394,6 +393,23 @@ function syncSel() {
   const n = S.sel.size; $('#selcount').textContent = n ? `${n} selected` : 'Click kills to select them';
   $('#k-add').disabled = !n; drawRadar();
 }
+// The browser's default image scaling is low quality (it aliases when a 1024 px radar is shrunk), which looks blocky.
+// Shrink in halves with high-quality smoothing instead and keep the result until the size changes.
+const radarCache = new Map();
+function radarScaled(im, W, H) {
+  const key = im.src + '|' + W + 'x' + H, hit = radarCache.get(key);
+  if (hit) return hit;
+  let cur = im, cw = im.naturalWidth, ch = im.naturalHeight;
+  while (cw / 2 >= W && ch / 2 >= H) {
+    const t = document.createElement('canvas'); t.width = cw = Math.ceil(cw / 2); t.height = ch = Math.ceil(ch / 2);
+    const x = t.getContext('2d'); x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high'; x.drawImage(cur, 0, 0, cw, ch); cur = t;
+  }
+  const out = document.createElement('canvas'); out.width = W; out.height = H;
+  const x = out.getContext('2d'); x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high'; x.drawImage(cur, 0, 0, W, H);
+  if (radarCache.size > 12) radarCache.clear();
+  radarCache.set(key, out);
+  return out;
+}
 function drawRadar() {
   const cv = $('#rc'); if (!cv || !S.demo) return;
   const box = cv.parentElement, dpr = window.devicePixelRatio || 1, w = box.clientWidth, h = box.clientHeight;
@@ -404,7 +420,7 @@ function drawRadar() {
   for (const L of [...levels].sort((a, b) => (a.name === 'lower' ? -1 : 1) - (b.name === 'lower' ? -1 : 1))) {
     const im = S.radarImgs[L.name]; if (!im) continue;
     c.globalAlpha = !two ? 1 : fl === 'both' ? (L.name === 'lower' ? 1 : 0.72) : (fl === L.name ? 1 : 0);
-    if (c.globalAlpha) c.drawImage(im, 0, 0, w, h);
+    if (c.globalAlpha) c.drawImage(radarScaled(im, Math.round(w * dpr), Math.round(h * dpr)), 0, 0, w, h);
   }
   const [x0, x1, y0, y1] = rd.bounds, X = x => (x - x0) / (x1 - x0) * w, Y = y => (y1 - y) / (y1 - y0) * h;
   const lvl = z => (rd.z_split == null || z == null ? 'upper' : z <= rd.z_split ? 'lower' : 'upper');
@@ -582,6 +598,8 @@ const fmtT = s => `${Math.floor(Math.max(0, s) / 60)}:${(Math.max(0, s) % 60).to
 const fmtD = s => `${s >= 0 ? '+' : '\u2212'}${Math.abs(s).toFixed(1)}s`;
 const fadeOn = () => S.style.transition === 'fade';
 const fadeLen = () => (fadeOn() ? Math.max(0, +S.style.transition_seconds || 0) : 0);
+// the side (2 = T, 3 = CT) the clip's player was on in that round: the killfeed colours need it
+const clipTeam = c => c.team ?? S.demo.kills.find(k => k.attacker_steamid === c.steamid && k.round === c.round)?.attacker_team ?? S.demo.kills.find(k => k.victim_steamid === c.steamid && k.round === c.round)?.victim_team ?? null;
 const clipsKills = c => S.demo.kills.filter(k => k.attacker_steamid === c.steamid && k.round === c.round).sort((a, b) => a.tick - b.tick);
 const clipsDeaths = c => S.demo.kills.filter(k => k.victim_steamid === c.steamid && k.round === c.round);
 const FLAG_SHORT = { headshot: 'HS', wallbang: 'WB', thru_smoke: 'Smoke', blind: 'Blind', noscope: 'No-scope', airborne: 'Air', assisted_flash: 'Flash' };
@@ -847,22 +865,55 @@ function renderSequences() {
 async function addToQueue() {
   try {
     const name = `${S.demo.file_name.replace(/\.(dem|zst|bz2)/g, '')} \u00b7 ${playerOf(S.clips[0].steamid)?.name || ''}`;
-    await api('/api/queue/add', { demo: S.demo.id, name, clips: S.clips, sequence: S.clips.map(c => c.id), style: S.style, map_pic: S.mapPics[S.demo.id] || null });
+    await api('/api/queue/add', { demo: S.demo.id, name, clips: S.clips.map(c => ({ ...c, team: clipTeam(c) })), sequence: S.clips.map(c => c.id), style: S.style, map_pic: S.mapPics[S.demo.id] || null });
     await refreshQueue();
     toast('Added to the render queue', 'ok'); go('queue');
   } catch (e) { fail(e); }
 }
 
 // ============================================================ generic bindings + modal
+// ---- live previews: run at once, and again right after if something changed meanwhile (so a drag feels real-time)
+const liveTrigger = fn => {
+  let busy = false, again = false;
+  const go = async () => { busy = true; try { await fn(); } finally { busy = false; if (again) { again = false; go(); } } };
+  return () => { if (busy) again = true; else go(); };
+};
+function setBlobSrc(img, blob) { const old = img.src; img.src = URL.createObjectURL(blob); if (old && old.startsWith('blob:')) URL.revokeObjectURL(old); }
+// a colour swatch opens its picker only when the swatch itself is clicked, not the empty space of the label around it
+document.addEventListener('click', e => {
+  const lb = e.target.closest && e.target.closest('label');
+  if (lb && e.target.type !== 'color' && lb.querySelector('input[type=color]') && !lb.querySelector('input:not([type=color]), select, textarea') && !e.target.closest('button')) e.preventDefault();
+}, true);
+
+// the <output> next to a slider becomes a small number box: it shows the value and can be typed into
+function sliderNum(el) {
+  if (el._num) return el._num;
+  const out = el.closest('.slider, .s')?.querySelector('output') || el.parentElement.querySelector('output');
+  if (!out) return null;
+  const n = document.createElement('input');
+  n.type = 'number'; n.className = 'snum'; n.min = el.min; n.max = el.max; n.step = el.step && el.step !== 'any' ? el.step : '1'; n.value = el.value;
+  n.title = 'Click to type an exact value';
+  out.replaceWith(n); el._num = n;
+  n.onchange = () => {
+    const v = Math.min(+el.max, Math.max(+el.min, parseFloat(n.value)));
+    if (!Number.isNaN(v)) { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); }
+    n.value = el.value;
+  };
+  n.onkeydown = e => { if (e.key === 'Enter') { n.onchange(); n.blur(); } e.stopPropagation(); };
+  return n;
+}
+const showVal = (el, v) => { const n = el.type === 'range' ? sliderNum(el) : null; if (n) { n.value = v; return; } const o = el.closest('.slider')?.querySelector('output'); if (o) o.textContent = v; };
 function wire(root, onChange) {
   $$('[data-k]', root).forEach(el => {
     const k = el.dataset.k, v = get(S, k);
     if (el.type === 'checkbox') el.checked = !!v;
     else if (el.type === 'radio') el.checked = String(v) === el.value;
     else el.value = v ?? '';
-    const out = el.closest('.slider')?.querySelector('output') || el.parentElement.querySelector('output');
-    if (out) out.textContent = v;
-    const ev = ['range', 'text', 'number', 'search'].includes(el.type) || el.tagName === 'TEXTAREA' ? 'input' : 'change';
+    const ranged = el.type === 'range' ? sliderNum(el) : null;
+    const out = ranged || el.closest('.slider')?.querySelector('output') || el.parentElement.querySelector('output');
+    const show = x => { if (!out) return; if (out.tagName === 'INPUT') { if (document.activeElement !== out) out.value = x; } else out.textContent = x; };
+    show(v);
+    const ev = ['range', 'text', 'number', 'search', 'color'].includes(el.type) || el.tagName === 'TEXTAREA' ? 'input' : 'change';   // colour: live while dragging in the picker
     el.addEventListener(ev, () => {
       let nv;
       if (el.type === 'checkbox') nv = el.checked;
@@ -870,7 +921,7 @@ function wire(root, onChange) {
       else if (el.type === 'number' || el.type === 'range' || 'num' in el.dataset) nv = el.value === '' ? 0 : Number(el.value);
       else if ('bool' in el.dataset) nv = el.value === 'true';
       else nv = el.value;
-      set(S, k, nv); if (out) out.textContent = nv;
+      set(S, k, nv); show(nv);
       k.startsWith('cfg.') ? persistCfg() : persist();
       onChange && onChange(k, nv);
     });
@@ -975,18 +1026,26 @@ function colorDialog() {
     sel.onchange = () => { S.previewSrc = sel.value; schedule(); };
     schedule();
   }
-  function schedule() { clearTimeout(timer); timer = setTimeout(refresh, 220); }
+  function schedule() { (schedule.t ||= liveTrigger(refresh))(); }
   async function refresh() {
-    const my = ++req;
-    try { const b = await api('/api/preview/grade', { style: S.style, source: S.previewSrc || null }); if (my === req) $('#cc-img', root).src = URL.createObjectURL(b); } catch (e) { fail(e); }
+    try { const b = await api('/api/preview/grade', { style: S.style, source: S.previewSrc || null }); setBlobSrc($('#cc-img', root), b); } catch (e) { fail(e); }
   }
   $('#cc-reset', m.el).onclick = () => { S.style.grade = clone(S.meta.defaults.grade); persist(); m.close(); colorDialog(); };
   $('#cc-pic', m.el).onclick = async () => { const p = await pickFile('file', 'Choose a screenshot', [['Images', '*.png *.jpg *.jpeg *.bmp']]); if (p) { S.previewSrc = p; loadMaps(); } };
 }
 
+// viewmodel presets: they only fill the four numbers below (the game gets the numbers, not the preset command)
+const VM_PRESETS = { desktop: ['1 \u00b7 Desktop', 60, 1, 1, -1], couch: ['2 \u00b7 Couch', 68, 2, 2, -2], classic: ['3 \u00b7 Classic', 68, 2.5, 0, -1.5] };
+const VM_DEFAULT = [68, 2.5, 0, -1.5];
+const VM_WEAPONS = [['ak47', 'AK-47'], ['m4a1_silencer', 'M4A1-S'], ['m4a1', 'M4A4'], ['awp', 'AWP'], ['deagle', 'Deagle'], ['usp_silencer', 'USP-S'], ['glock', 'Glock-18'], ['knife_karambit', 'Karambit']];
+
 function cameraDialog() {
+  const cam = S.style.camera;
+  if (!cam.vm_hand) cam.vm_hand = 'default';
+  S.vmWeapon = S.vmWeapon || 'ak47';
+  const vsl = (k, label, hint, a, b, step) => `<div class="vmrow"><div class="vmh"><code>${label}</code><span>${hint}</span></div><div class="slider"><input type="range" data-k="style.camera.${k}" min="${a}" max="${b}" step="${step}"><output></output></div></div>`;
   modal({
-    title: 'Camera and weapon', onClose: () => { persist(); S.tab === 'gen' && renderGenerator(); },
+    title: 'Camera and weapon', wide: true, onClose: () => { persist(); S.tab === 'gen' && renderGenerator(); },
     body: `<div class="note info" style="margin-bottom:14px">These set CS2 console variables before the first clip. If a value has no effect, the game may clamp it.</div>
       <label class="check"><input type="checkbox" data-k="style.camera.bob_on"><b>Weapon bob</b></label>
       <div class="grid2" style="margin:6px 0 14px 25px">
@@ -995,14 +1054,54 @@ function cameraDialog() {
         <label class="field">Lowering while running<input type="number" data-k="style.camera.bob_lower" step="1" min="0" max="40"></label>
         <label class="check" style="margin-top:20px"><input type="checkbox" data-k="style.camera.new_bob"> New bob animation</label></div>
       <label class="check"><input type="checkbox" data-k="style.camera.recoil"><b>Weapon recoil</b> <span class="muted">(visual kick of the weapon model)</span></label>
-      <label class="check" style="margin-top:12px"><input type="checkbox" data-k="style.camera.vm_on"><b>Custom viewmodel</b></label>
-      <div class="grid2" style="margin:6px 0 0 25px">
-        <label class="field">Viewmodel FOV<input type="number" data-k="style.camera.vm_fov" min="40" max="90" step="1"></label>
-        <label class="field">Offset X<input type="number" data-k="style.camera.vm_x" step="0.5" min="-10" max="10"></label>
-        <label class="field">Offset Y<input type="number" data-k="style.camera.vm_y" step="0.5" min="-10" max="10"></label>
-        <label class="field">Offset Z<input type="number" data-k="style.camera.vm_z" step="0.5" min="-10" max="10"></label></div>`,
-    actions: [{ label: 'Confirm', primary: true }], onOpen: mm => wire(mm.body),
+      <label class="check" style="margin-top:14px"><input type="checkbox" data-k="style.camera.vm_on"><b>Custom viewmodel</b></label>
+      <div class="vm" id="vm-box">
+        <div class="vm-left"><div class="vm-view" id="vm-view"><div class="vm-cross"></div><div class="vm-arm" id="vm-arm"></div><div class="vm-gun" id="vm-gun"><span class="wi" id="vm-icon"></span></div></div>
+          <div class="vm-weps" id="vm-weps">${VM_WEAPONS.map(([f, n]) => `<button class="btn sm" data-w="${f}">${n}</button>`).join('')}</div>
+          <div class="muted" style="font-size:11px;margin-top:8px">Schematic preview: a flat weapon picture moved and scaled by your numbers, so you can see what each one does. CS2 itself has the final say on how it looks.</div></div>
+        <div class="vm-right">
+          <div class="vmlabel">Presets</div><div class="vm-btns" id="vm-presets">${Object.entries(VM_PRESETS).map(([k, v]) => `<button class="btn sm" data-p="${k}">${v[0]}</button>`).join('')}<span class="muted" id="vm-custom">Custom</span></div>
+          <div class="vmlabel">Hand <code>cl_prefer_lefthanded</code></div><div class="vm-btns" id="vm-hand"><button class="btn sm" data-h="default">Leave as is</button><button class="btn sm" data-h="right">Right</button><button class="btn sm" data-h="left">Left</button></div>
+          ${vsl('vm_fov', 'viewmodel_fov', 'higher = gun smaller, more screen', 54, 68, 1)}
+          ${vsl('vm_x', 'viewmodel_offset_x', '+ right / \u2212 left', -2, 2.5, 0.1)}
+          ${vsl('vm_y', 'viewmodel_offset_y', '+ away / \u2212 closer', -2, 2, 0.1)}
+          ${vsl('vm_z', 'viewmodel_offset_z', '+ up / \u2212 down', -2, 2, 0.1)}
+          <button class="btn sm" id="vm-reset">Reset to CS2 default</button></div></div>`,
+    actions: [{ label: 'Confirm', primary: true }],
+    onOpen: mm => {
+      const root = mm.body;
+      const sync = () => { drawVm(root); $$('#vm-weps [data-w]', root).forEach(b => b.classList.toggle('on', b.dataset.w === S.vmWeapon)); $$('#vm-hand [data-h]', root).forEach(b => b.classList.toggle('on', b.dataset.h === cam.vm_hand));
+        const hit = Object.entries(VM_PRESETS).find(([, v]) => v[1] === +cam.vm_fov && v[2] === +cam.vm_x && v[3] === +cam.vm_y && v[4] === +cam.vm_z);
+        $$('#vm-presets [data-p]', root).forEach(b => b.classList.toggle('on', !!hit && hit[0] === b.dataset.p)); $('#vm-custom', root).classList.toggle('on', !hit); $('#vm-box', root).classList.toggle('off', !cam.vm_on); };
+      const fill = vals => { [cam.vm_fov, cam.vm_x, cam.vm_y, cam.vm_z] = vals; cam.vm_on = true; $('[data-k="style.camera.vm_on"]', root).checked = true; ['vm_fov', 'vm_x', 'vm_y', 'vm_z'].forEach(k => { const el = $(`[data-k="style.camera.${k}"]`, root); el.value = cam[k]; showVal(el, cam[k]); }); persist(); sync(); };
+      wire(root, k => { if (k.startsWith('style.camera.vm_')) sync(); });
+      $$('#vm-weps [data-w]', root).forEach(b => b.onclick = () => { S.vmWeapon = b.dataset.w; sync(); });
+      $$('#vm-presets [data-p]', root).forEach(b => b.onclick = () => fill(VM_PRESETS[b.dataset.p].slice(1)));
+      $$('#vm-hand [data-h]', root).forEach(b => b.onclick = () => { cam.vm_hand = b.dataset.h; if (b.dataset.h !== 'default') { cam.vm_on = true; $('[data-k="style.camera.vm_on"]', root).checked = true; } persist(); sync(); });
+      $('#vm-reset', root).onclick = () => fill(VM_DEFAULT);
+      sync();
+    },
   });
+}
+// the schematic: gun size follows the FOV, its position follows the three offsets (right-handed; mirrored for the left hand)
+function drawVm(root) {
+  const cam = S.style.camera, view = $('#vm-view', root), gun = $('#vm-gun', root), icon = $('#vm-icon', root);
+  const W = view.clientWidth, H = view.clientHeight, m = S.wm?.[S.vmWeapon] || [80, 32];
+  const h = Math.max(22, H * 0.2), w = h * m[0] / m[1];
+  const target = Math.min(W * 0.62, H * 0.52 * m[0] / m[1]);           // on-screen length of the gun at fov 68
+  const scale = target / w * (Math.tan(68 * Math.PI / 360) / Math.tan(Math.min(90, Math.max(30, +cam.vm_fov || 68)) * Math.PI / 360)) * (1 - 0.07 * (+cam.vm_y || 0));
+  icon.style.cssText = `width:${w}px;height:${h}px;--src:url(/web/assets/weapons/${S.vmWeapon}.svg)`;
+  const left = cam.vm_hand === 'left';
+  let cx = W * 0.66 + (+cam.vm_x || 0) * W * 0.035, cy = H * 0.74 - (+cam.vm_z || 0) * H * 0.04 - (+cam.vm_y || 0) * H * 0.012;
+  if (left) cx = W - cx;
+  gun.style.width = w + 'px'; gun.style.height = h + 'px';
+  const ang = left ? -11 : 11, sx = left ? scale : -scale;       // the icons face right, a right-handed viewmodel points left
+  gun.style.transform = `translate(${cx - w / 2}px, ${cy - h / 2}px) rotate(${ang}deg) scale(${sx}, ${scale})`;
+  // the arm hangs from the grip (a point on the gun, turned and scaled like the gun) down out of the picture
+  const dx = (0.4 - 0.5) * w * sx, dy = (0.62 - 0.5) * h * scale, a = ang * Math.PI / 180;
+  const gx = cx + dx * Math.cos(a) - dy * Math.sin(a), gy = cy + dx * Math.sin(a) + dy * Math.cos(a);
+  const aw = Math.max(26, h * scale * 0.95), arm = $('#vm-arm', root);
+  arm.style.cssText = `width:${aw}px;height:${Math.max(40, H - gy + aw)}px;left:${gx - aw / 2}px;top:${gy - aw * 0.2}px;transform:rotate(${left ? 24 : -24}deg)`;
 }
 
 const OVERLAY_PRESETS = {
@@ -1026,7 +1125,7 @@ function inputsDialog() {
         ${color('border_color', 'Border')}${color('border_pressed', 'Border (pressed)')}
         ${slider('border_width', 'Border thickness (px, 0 = none)', 0, 8)}${slider('radius', 'Corner rounding (%)', 0, 50)}
         ${slider('key_opacity', 'Idle key fill (%)', 0, 100)}${color('text_color', 'Letter colour')}
-        <label class="field">Mouse shape<select data-k="style.inputs.mouse_shape"><option value="capsule">Capsule</option><option value="block">Block</option><option value="gaming">Gaming mouse</option></select></label>
+        <label class="field">Mouse shape<select data-k="style.inputs.mouse_shape"><option value="capsule">Capsule</option><option value="block">Block</option><option value="gaming">Gaming mouse</option><option value="slim">Slim (long, straight)</option></select></label>
         ${slider('label_size', 'Letter size (%)', 60, 150)}</div>
       <div class="section-title" style="margin-top:14px">Position and size</div><div class="row wrap">${S.meta.corners.map(c => `<label class="opt ${S.style.inputs.corner === c ? 'on' : ''}" style="padding:7px 12px"><input type="radio" name="corner" data-k="style.inputs.corner" value="${c}"><b style="font-weight:550">${c.replace('-', ' ')}</b></label>`).join('')}</div>
       <div class="grid2" style="margin-top:12px">${slider('scale', 'Size (%)', 50, 220)}${slider('opacity', 'Overall opacity (%)', 20, 100)}
@@ -1035,7 +1134,7 @@ function inputsDialog() {
     actions: [{ label: 'Confirm', primary: true }],
     onOpen: mm => {
       root = mm.el;
-      const refresh = () => { clearTimeout(timer); timer = setTimeout(prev, 120); };
+      const refresh = liveTrigger(() => prev());
       wire(mm.body, k => {
         if (k === 'style.inputs.corner') $$('.opt', mm.body).forEach(o => o.classList.toggle('on', $('input', o).checked));
         refresh();
@@ -1045,14 +1144,14 @@ function inputsDialog() {
         $$('[data-k^="style.inputs."]', mm.body).forEach(el => {     // show the new values in the controls
           const v = get(S, el.dataset.k);
           if (el.type === 'checkbox') el.checked = !!v; else if (el.type !== 'radio') el.value = v ?? '';
-          const out = el.closest('.slider')?.querySelector('output'); if (out) out.textContent = v;
+          showVal(el, v);
         });
         persist(); refresh(); toast && toast(`Look: ${OVERLAY_PRESETS[btn.dataset.preset].label}`);
       });
       prev();
     },
   });
-  async function prev() { try { const b = await api('/api/preview/inputs', { inputs: S.style.inputs }); $('#io-img', root).src = URL.createObjectURL(b); } catch { /* optional */ } }
+  async function prev() { try { const b = await api('/api/preview/inputs', { inputs: S.style.inputs }); setBlobSrc($('#io-img', root), b); } catch { /* optional */ } }
 }
 
 const skyName = sk => {
@@ -1079,7 +1178,8 @@ function elementsDialog() {
       <div class="section-title">In-game colors</div>
       <div class="cgrid"><div class="crows">
         ${row('style.sky.tint', 'Change sky color', cp('style.sky.color', 'Sky') + cp('style.sky.cloud_color', 'Clouds'))}
-        ${row(E + 'killfeed.on', 'Override killfeed colors', tc(E + 'killfeed'))}
+        ${row(E + 'killfeed.on', 'Override killfeed colors', `<span class="by-team">${tc(E + 'killfeed')}</span><span class="by-rel">${cp(E + 'killfeed.mine', 'Watched')}${cp(E + 'killfeed.enemy', 'Enemy')}</span>`,
+          `<label class="field kf-mode">Colour by<select data-k="${E}killfeed.mode"><option value="team">Team (T and CT)</option><option value="relative">Watched player vs the enemy</option></select></label>Watched player: the player the clip follows. Their kills show in their colour against the enemy colour, whichever side they are on that round (sides swap at half time). HLAE colours killfeed names by team, so the watched player's teammates share their colour.`)}
         ${row(E + 'smoke.on', 'Change smoke color', tc(E + 'smoke'), 'Applies to smokes thrown after the clip starts.')}
         ${row(E + 'trails.on', 'Change grenade trail color', tc(E + 'trails'))}
         ${row(E + 'teamid.on', 'Change team marker color', tc(E + 'teamid'), 'The coloured mark above players.')}
@@ -1101,9 +1201,9 @@ function elementsDialog() {
       <div class="muted" style="font-size:11.5px;margin-top:4px">Plays everyone's voice chat if the demo contains it (CS2 only does this when <span class="mono">tv_listen_voice_indices</span> is set before the demo loads, which this option does). Valve matchmaking demos have no voice. FACEIT demos can have it (reports online are mixed, so it depends on the demo); if a demo has none, the video is simply silent for voices. It needs <b>Record audio</b> to be on. Hearing only your teammates is not offered: it needs player-slot numbers that I could not verify.</div>`,
     actions: [{ label: 'Confirm', primary: true }],
     onOpen: mm => {
-      const sync = () => $$('.crow', mm.body).forEach(r => r.classList.toggle('on', !!get(S, r.dataset.en)));
+      const sync = () => { $$('.crow', mm.body).forEach(r => r.classList.toggle('on', !!get(S, r.dataset.en))); $('.crow[data-en$="killfeed.on"]', mm.body).dataset.mode = S.style.elements.killfeed.mode; };
       const labels = () => { $('#el-sky', mm.body).textContent = skyName(S.style.sky); $('#el-kf', mm.body).textContent = S.style.elements.killfeed.look_on ? 'Customized' : 'Default'; };
-      wire(mm.body, k => { if (/\.(on|tint|color_on)$/.test(k)) sync(); });
+      wire(mm.body, k => { if (/\.(on|tint|color_on|mode)$/.test(k)) sync(); });
       sync(); labels();
       $('#el-sky', mm.body).onclick = () => skyDialog(labels);
       $('#el-kf', mm.body).onclick = () => killfeedDialog(labels);
@@ -1125,7 +1225,7 @@ function environmentDialog() {
     title: 'Environment', wide: true, onClose: () => { persist(); S.tab === 'gen' && renderGenerator(); },
     body: `<div class="color-grid"><div><div class="pic"><img id="en-img" alt="preview"></div>
         <label class="field" style="margin-top:8px">Preview map<select id="en-map"></select></label>
-        <label class="field" style="margin-top:8px">Moment (s)<div class="slider"><input type="range" id="en-t" min="0" max="40" value="4"><output>4</output></div></label>
+        <label class="field" style="margin-top:8px">Moment (s)<div class="slider"><input type="range" id="en-t" min="0" max="40" value="4"><output></output></div></label>
         <div class="note info" style="margin-top:10px;font-size:11.5px">This effect is drawn over the finished video by cs-clipper Studio. It is <b>not</b> inside CS2, so it also covers the HUD and does not hide behind walls. CS2 and HLAE have no documented way to add weather to a demo, and the DemoTools2 DLL has none either.</div></div>
       <div><label class="field">Particles<select data-k="style.weather.particles">${PARTICLES.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
         <div class="sliders" id="en-particles" style="margin-top:8px">${sl('amount', 'Amount', 0, 100)}${sl('speed', 'Speed', 5, 100)}${sl('size', 'Size', 0, 100)}${sl('wind', 'Wind (\u2190 \u2192)', -100, 100)}${sl('opacity', 'Opacity', 5, 100)}
@@ -1145,7 +1245,7 @@ function environmentDialog() {
       const col = $('#en-col', root); col.value = w.color || '#ffffff'; col.style.opacity = w.color ? 1 : .4;
       col.oninput = () => { w.color = col.value; col.style.opacity = 1; persist(); schedule(); };
       $('#en-col-off', root).onclick = () => { w.color = ''; col.style.opacity = .4; persist(); schedule(); };
-      const t = $('#en-t', root); t.oninput = () => { t.nextElementSibling.textContent = t.value; schedule(); };
+      const t = $('#en-t', root); sliderNum(t); t.oninput = () => { t._num.value = t.value; schedule(); };
       $('#en-reset', root).onclick = () => { S.style.weather = clone(S.meta.defaults.weather); persist(); m.close(); environmentDialog(); };
       const sync = () => $('#en-particles', root).style.opacity = w.particles === 'none' ? .4 : 1;
       sync(); loadMaps();
@@ -1160,10 +1260,9 @@ function environmentDialog() {
     sel.onchange = () => { S.previewSrc = sel.value; schedule(); };
     schedule();
   }
-  function schedule() { clearTimeout(timer); timer = setTimeout(refresh, 200); }
+  function schedule() { (schedule.t ||= liveTrigger(refresh))(); }
   async function refresh() {
-    const my = ++req;
-    try { const b = await api('/api/preview/weather', { weather: S.style.weather, source: S.previewSrc || null, t: +$('#en-t', root).value }); if (my === req) $('#en-img', root).src = URL.createObjectURL(b); } catch (e) { fail(e); }
+    try { const b = await api('/api/preview/weather', { weather: S.style.weather, source: S.previewSrc || null, t: +$('#en-t', root).value }); setBlobSrc($('#en-img', root), b); } catch (e) { fail(e); }
   }
 }
 

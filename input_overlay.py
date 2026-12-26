@@ -27,7 +27,7 @@ def default_options() -> dict:
         "border_width": 2,                  # px at 1080p (0 = no border)
         "radius": 8,                        # corner rounding, % of the key size (0 = square, 50 = round)
         "text_color": "#ffffff",
-        "mouse_shape": "capsule",           # capsule | block | gaming
+        "mouse_shape": "capsule",           # capsule | block | gaming | slim
         "show_mouse": True, "show_extra": True,   # extra = shift / ctrl / space row
         "label_size": 100,
     }
@@ -79,7 +79,8 @@ def draw(pressed: set, opts: dict, video_height: int = 1080):
     small = _font(int(u * 0.26 * float(o["label_size"]) / 100))
 
     cluster_w = 3 * u + 2 * g
-    mouse_w = int(u * 1.55) if o["show_mouse"] else 0
+    slim = o["mouse_shape"] == "slim"                               # long, narrow, straight-sided mouse
+    mouse_w = int(u * (1.0 if slim else 1.55)) if o["show_mouse"] else 0
     width = cluster_w + (g * 3 + mouse_w if o["show_mouse"] else 0)
     rows = 2 + (1 if o["show_extra"] else 0)
     height = rows * u + (rows - 1) * g
@@ -118,7 +119,7 @@ def draw(pressed: set, opts: dict, video_height: int = 1080):
 
     if o["show_mouse"]:
         mx, my = cluster_w + g * 3 + pad, pad
-        mh = int(u * 2 + g)
+        mh = min(height, int(u * 2.6 + g)) if slim else int(u * 2 + g)
         line = (*b_idle, alpha)
         shape_kind = o["mouse_shape"]
         # the body: a path (polygon) so one mask can be used for the pressed-button fill
@@ -136,11 +137,11 @@ def draw(pressed: set, opts: dict, video_height: int = 1080):
             body_mask = Image.new("L", im.size, 0)
             ImageDraw.Draw(body_mask).polygon(pts, fill=255)
         else:
-            r = mouse_w // 2 if shape_kind == "capsule" else rad
+            r = mouse_w // 2 if shape_kind == "capsule" else int(mouse_w * 0.3) if slim else rad
             d.rounded_rectangle([mx, my, mx + mouse_w, my + mh], r, fill=(*idle, idle_a))
             body_mask = Image.new("L", im.size, 0)
             ImageDraw.Draw(body_mask).rounded_rectangle([mx, my, mx + mouse_w, my + mh], r, fill=255)
-        half, btn_h = mouse_w // 2, int(mh * 0.42)
+        half, btn_h = mouse_w // 2, int(mh * (0.34 if slim else 0.42))
         for side, name in ((0, "M1"), (1, "M2")):
             if name in pressed:
                 clip = Image.new("L", im.size, 0)

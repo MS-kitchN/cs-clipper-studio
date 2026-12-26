@@ -41,6 +41,7 @@ def default_camera() -> dict:
         "bob_on": False, "bob_strength": 100, "bob_cycle": 0.98, "bob_lower": 21, "new_bob": True,
         "recoil": True,
         "vm_on": False, "vm_fov": 68, "vm_x": 0.0, "vm_y": 0.0, "vm_z": 0.0,
+        "vm_hand": "default",                 # default (leave the game as is) | right | left  (cl_prefer_lefthanded)
     }
 
 
@@ -59,6 +60,8 @@ def console_commands(style: dict) -> list[str]:
         cmds.append(f"{NEW_BOB_CVAR} {1 if cam['new_bob'] else 0}")
     if not cam["recoil"]:
         cmds.append(f"{RECOIL_CVAR} 0")
+    if cam.get("vm_hand") in ("right", "left"):
+        cmds.append(f"cl_prefer_lefthanded {1 if cam['vm_hand'] == 'left' else 0}")
     if cam["vm_on"]:
         cmds.append(f"{VIEWMODEL_CVARS['fov']} {float(cam['vm_fov']):g}")
         for axis in "xyz":

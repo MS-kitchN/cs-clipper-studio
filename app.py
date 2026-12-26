@@ -47,7 +47,7 @@ WEB = paths.RES_DIR / "web"
 STATE_FILE = HERE / "studio_state.json"
 QUEUE_FILE = HERE / "queue.json"
 PORT = 8765
-VERSION = "3.2"
+VERSION = "3.3"
 
 LOCK = threading.RLock()
 

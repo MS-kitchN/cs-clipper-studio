@@ -57,5 +57,55 @@ class Elements(unittest.TestCase):
         self.assertTrue(any("Player voices" in w for w in job["warnings"]))
 
 
+class KillfeedRelative(unittest.TestCase):
+    def st(self, mode="relative"):
+        return recorder.full_style({"elements": {"killfeed": {"on": True, "mode": mode, "t": "#e8a33d", "ct": "#5d9cec", "mine": "#00ff00", "enemy": "#ff0000"}}})
+
+    def test_team_mode_is_unchanged(self):
+        cmds = recorder.element_commands(self.st("team"))
+        self.assertTrue(any(c.startswith("mirv_deathmsg colors t ") for c in cmds))
+        self.assertEqual(recorder.killfeed_relative(self.st("team"), 2), [])
+
+    def test_relative_is_sent_per_clip_not_globally(self):
+        self.assertFalse([c for c in recorder.element_commands(self.st()) if " colors t " in c or " colors ct " in c])
+
+    def test_colours_follow_the_clips_team(self):
+        t = recorder.killfeed_relative(self.st(), 2)
+        ct = recorder.killfeed_relative(self.st(), 3)
+        self.assertEqual(len(t), 2)
+        mine_t = [c for c in t if " colors t " in c][0].split()[-4:]
+        mine_ct = [c for c in ct if " colors ct " in c][0].split()[-4:]
+        self.assertEqual(mine_t, mine_ct)                      # the watched player's team always gets the "mine" colour
+        enemy_t = [c for c in ct if " colors t " in c][0].split()[-4:]
+        self.assertNotEqual(mine_t, enemy_t)
+
+    def test_unknown_team_sends_nothing(self):
+        self.assertEqual(recorder.killfeed_relative(self.st(), None), [])
+
+    def test_script_has_the_command_at_each_clip(self):
+        sel = {"demo": "x.dem", "map": "de_x", "tickrate": 64}
+        clips = [{"id": "a", "steamid": "76561198000000001", "player": "a", "team": 2, "start_tick": 1000, "end_tick": 1400, "round": 1},
+                 {"id": "b", "steamid": "76561198000000001", "player": "a", "team": 3, "start_tick": 9000, "end_tick": 9400, "round": 16}]
+        cfg = recorder.make_run(recorder.load_config(create=False), {"elements": self.st()["elements"]})
+        text = recorder.build_cfg(sel, cfg, clips, Path("/tmp/out"))
+        self.assertEqual(text.count("mirv_deathmsg colors t "), 4)       # 2 clips x 2 retries
+        self.assertEqual(text.count("mirv_deathmsg colors ct "), 4)
+
+
+class CameraAndOverlay(unittest.TestCase):
+    def test_hand_command(self):
+        import effects
+        self.assertEqual(effects.console_commands({"camera": {"vm_hand": "default"}}), [])
+        self.assertIn("cl_prefer_lefthanded 1", effects.console_commands({"camera": {"vm_hand": "left"}}))
+        self.assertIn("cl_prefer_lefthanded 0", effects.console_commands({"camera": {"vm_hand": "right"}}))
+
+    def test_slim_mouse_is_narrower_and_not_taller_than_the_cluster(self):
+        import input_overlay as io
+        cap = io.draw({"M1"}, {"mouse_shape": "capsule", "show_extra": True}, 1080)
+        slim = io.draw({"M1"}, {"mouse_shape": "slim", "show_extra": True}, 1080)
+        self.assertLess(slim.width, cap.width)
+        self.assertEqual(slim.height, cap.height)
+
+
 if __name__ == "__main__":
     unittest.main()

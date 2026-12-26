@@ -76,8 +76,20 @@ def load_demo(path: str, progress=lambda frac, text: None, log=print) -> dict:
     folder = CACHE_DIR / did
     data_file = folder / "demo.json"
     if data_file.exists():
+        data = json.loads(data_file.read_text())
+        import radar
+        if (data.get("radar") or {}).get("kind") == "generated" and data.get("radar_version", 1) < radar.RADAR_VERSION:
+            progress(0.5, "Redrawing the map picture")              # an older, blurrier radar is in the cache
+            try:
+                xs, ys, _zs = radar.sample_positions3(dem, data["rounds"])
+                if len(xs) > 50:
+                    data["radar"]["bounds"] = radar.render_radar(xs, ys, folder / "radar.png")
+                    data["radar_version"] = radar.RADAR_VERSION
+                    data_file.write_text(json.dumps(data))
+            except Exception as e:                                  # noqa: BLE001
+                log(f"Could not redraw the map picture ({e}); keeping the old one.")
         progress(1.0, "Loaded from cache")
-        return json.loads(data_file.read_text())
+        return data
 
     from parse_demo import parse_demo
     import radar
@@ -109,6 +121,7 @@ def load_demo(path: str, progress=lambda frac, text: None, log=print) -> dict:
         "file_size": p.stat().st_size,
         "source_path": str(p.resolve()),
         "radar": rd,
+        "radar_version": radar.RADAR_VERSION,
         "card_url": pic or f"/cache/{did}/card.jpg",
     })
     data_file.write_text(json.dumps(data))
