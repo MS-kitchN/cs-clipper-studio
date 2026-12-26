@@ -14,6 +14,8 @@
 > - **Unofficial and unsupported by Valve.** This is a fan-made tool, not affiliated with or endorsed by Valve, Steam, FACEIT or HLAE. Use it at your own risk.
 > - **Windows SmartScreen / antivirus may warn.** The app is not code-signed, and programs packaged this way are sometimes flagged by mistake. Every release is built in public on GitHub (see the *Actions* tab) and comes with a `SHA256SUMS.txt` so you can verify your download.
 > - **CS2 takes over your screen while recording.** Don't click in the game window until it closes by itself.
+> - **I am not responsible for Bans, always take precaution especially my fellow competitors, for reference, when i make a render, i use an alternate steam account with FACEIT or any AC CLOSED and i restart my computer before playing FACEIT/MM, if you are concerned i implore you to use this on another device or closed enviornment.** 
+
 
 ## What you need
 
