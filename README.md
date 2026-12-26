@@ -14,8 +14,17 @@
 > - **Unofficial and unsupported by Valve.** This is a fan-made tool, not affiliated with or endorsed by Valve, Steam, FACEIT or HLAE. Use it at your own risk.
 > - **Windows SmartScreen / antivirus may warn.** The app is not code-signed, and programs packaged this way are sometimes flagged by mistake. Every release is built in public on GitHub (see the *Actions* tab) and comes with a `SHA256SUMS.txt` so you can verify your download.
 > - **CS2 takes over your screen while recording.** Don't click in the game window until it closes by itself.
-> - **I am not responsible for Bans, always take precaution especially my fellow competitors, for reference, when i make a render, i use an alternate steam account with FACEIT or any AC CLOSED and i restart my computer before playing FACEIT/MM, if you are concerned i implore you to use this on another device or closed environment.** 
-
+> - I am not responsible for Bans, always take precaution especially my fellow competitors, for reference, when i make a render, i use an alternate steam account with FACEIT or any AC CLOSED and i restart my computer before playing FACEIT/MM, if you are concerned i implore you to use this on another device or closed environment.
+>
+> **Checklist before FACEIT or ESEA**
+>
+> 1. Close CS2, HLAE and the app completely. Check Task Manager.
+> 2. Delete `cs_clipper_run.cfg` (the app writes it into `game/csgo/cfg` in your CS2 folder), and remove ReShade if you installed it.
+> 3. In Steam, right-click CS2, open Properties > Installed Files, and click Verify integrity. This repairs modified game files, but it won't delete extra files like ReShade.
+> 4. Restart the PC. FACEIT's anti-cheat driver loads when the PC boots, and [FACEIT's support page](https://support.faceit.com/hc/en-us/articles/9394666828188-What-is-FACEIT-Anti-cheat-and-how-does-it-work) says that to re-enable it and play Counter-Strike on FACEIT, you just restart your PC.
+> 5. Launch CS2 through Steam, not a shortcut.
+>
+> **Strongest option:** keep the playing install untouched. Put a second copy of CS2 in a different Steam library folder, or use a separate Windows user account, just for rendering, with the alt Steam account. FACEIT also lists [using the Anti-Cheat on a virtual machine](https://support.faceit.com/hc/en-us/articles/360015788779-What-is-deemed-to-be-a-cheat) as a bannable offence, so use a VM only for rendering, if at all. If you want certainty about ESEA or FACEIT policy, ask their support directly whether recording demos with HLAE on the same PC is allowed. No public statement from either was found when this was written.
 
 ## What you need
 
