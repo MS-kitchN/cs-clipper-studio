@@ -173,16 +173,29 @@ def parse_demo(path, progress=None) -> dict:
 
 # ------------------------------------------------------------ clip building
 
-def build_clips(kills, rounds, pad_seconds=3.0, max_gap_seconds=12.0):
+def build_clips(kills, rounds, pad_seconds=3.0, max_gap_seconds=12.0, end_tail_seconds=2.0):
     """
     Group each player's kills into clips.
     Kills by the same player in the same round go in one clip, unless there is
     a gap longer than max_gap_seconds between two kills (then they split).
-    Clips never start before the round goes live or end after the round ends.
+    Clips never start before the round goes live. A clip may run past the end of the round
+    (round_end fires the moment the last enemy dies), so a kill at the very end of a round
+    still gets its full pad and at least `end_tail_seconds` after the round ended, as long
+    as that stays before the next round starts.
     """
     pad = int(pad_seconds * TICKRATE)
     gap = int(max_gap_seconds * TICKRATE)
+    tail = int(end_tail_seconds * TICKRATE)
     bounds = {r["round"]: r for r in rounds}
+    by_start = sorted(rounds, key=lambda r: r["start_tick"])
+    after_round = {r["round"]: (by_start[i + 1]["start_tick"] - TICKRATE if i + 1 < len(by_start) else r["end_tick"] + 4 * TICKRATE)
+                   for i, r in enumerate(by_start)}          # latest tick a clip of this round may reach
+
+    def clip_end(last_kill_tick, b):
+        want = last_kill_tick + pad
+        if want >= b["end_tick"]:                              # the round ends inside the pad: do not cut it off there
+            want = max(want, b["end_tick"] + tail)
+        return max(last_kill_tick + 1, min(want, after_round[b["round"]]))
 
     groups: dict[tuple, list[dict]] = {}
     for k in kills:
@@ -212,7 +225,7 @@ def build_clips(kills, rounds, pad_seconds=3.0, max_gap_seconds=12.0):
                 "label": MULTIKILL_NAMES.get(n, "kill") if n > 1 else "kill",
                 "first_tick": run[0]["tick"],
                 "start_tick": max(run[0]["tick"] - pad, b["live_tick"]),
-                "end_tick": min(run[-1]["tick"] + pad, b["end_tick"]),
+                "end_tick": clip_end(run[-1]["tick"], b),
                 "weapons": [k["weapon"] for k in run],
                 "flags": sorted({f for k in run for f in k["flags"]}),
             })

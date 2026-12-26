@@ -36,12 +36,18 @@ VIEWMODEL_CVARS = {"fov": "viewmodel_fov", "x": "viewmodel_offset_x", "y": "view
 TRUEVIEW_COMMAND = "cl_demo_predict 2"   # TrueView: the demo shows what the player really saw
 
 
+# the scope setting of the game (Settings > Game > Sniper Sights > Show Scoped Sniper Rifle Inaccuracy = No)
+CLASSIC_SCOPE_COMMAND = "cl_sniper_show_inaccuracy 0"
+
+
 def default_camera() -> dict:
     return {
         "bob_on": False, "bob_strength": 100, "bob_cycle": 0.98, "bob_lower": 21, "new_bob": True,
         "recoil": True,
         "vm_on": False, "vm_fov": 68, "vm_x": 0.0, "vm_y": 0.0, "vm_z": 0.0,
         "vm_hand": "default",                 # default (leave the game as is) | right | left  (cl_prefer_lefthanded)
+        "tracers": "default",                 # default (leave the game as is) | on | off   (r_drawtracers_firstperson)
+        "classic_scope": False,               # old plain AWP/scout scope: hides the newer inaccuracy lines (cl_sniper_show_inaccuracy 0)
     }
 
 
@@ -60,6 +66,10 @@ def console_commands(style: dict) -> list[str]:
         cmds.append(f"{NEW_BOB_CVAR} {1 if cam['new_bob'] else 0}")
     if not cam["recoil"]:
         cmds.append(f"{RECOIL_CVAR} 0")
+    if cam.get("tracers") in ("on", "off"):
+        cmds.append(f"r_drawtracers_firstperson {1 if cam['tracers'] == 'on' else 0}")
+    if cam.get("classic_scope"):
+        cmds.append(CLASSIC_SCOPE_COMMAND)
     if cam.get("vm_hand") in ("right", "left"):
         cmds.append(f"cl_prefer_lefthanded {1 if cam['vm_hand'] == 'left' else 0}")
     if cam["vm_on"]:

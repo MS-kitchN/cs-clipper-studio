@@ -59,11 +59,13 @@ Tip: do a short test first with **Settings, Run HUD test**.
 - **Crossfades are safe**: with a crossfade on, every clip is recorded a little longer on both sides, so kills near a clip edge are not lost in the blend
 - **In-game elements** (like the reference tools): change the sky and cloud colours, killfeed colours and look, smoke, grenade-trail and team-marker colours, and reduce the flashbang effect. Every row is off until ticked
 - **X-Ray**: CS2's spectator outline through walls, recolourable per team. (CS2 and HLAE offer no solid-fill or skeleton X-ray, so none is faked)
-- **Player voices**: plays the voice chat if the demo contains it (needs *Record audio*)
+- **Player voices**: plays the voice chat if the demo contains it (needs *Record audio*). Choose whose: everyone, your team (the player the clip follows), the enemy team, or only that player
 - **Environment**: falling snow, blizzard, rain, embers or dust motes, plus fog and lightning flashes, with a live preview on map pictures. These are drawn over the finished video by the app itself (they also cover the HUD and do not hide behind walls)
-- **Killfeed colours** by team, or by the watched player against the enemy; **viewmodel** editor with a live 3D preview (simple shapes, not CS2 models), presets, hand and no value limits (the sliders start at a normal range and any number you type is accepted); slider values can be typed in; colour changes show live in the overlay preview; a slim, long mouse shape
+- **Killfeed colours** by team, or by the watched player against the enemy; **viewmodel** editor with presets, hand and no value limits (the sliders start at a normal range and any number you type is accepted); slider values can be typed in; colour changes show live in the overlay preview; a slim, long mouse shape
 - **Skin changer**: pick knife, gloves, agents and gun finishes (wear, pattern, StatTrak, name tag) per player in the app. It writes them into the free DemoTools2 DLL's config before each render, so you never open its menu (the DLL is not included, you download it yourself)
-- **Input overlay** (keyboard keys and mouse buttons) drawn from the demo data, with presets and custom colours, border thickness, corner rounding and mouse shape
+- **Input overlay** (keyboard keys and mouse buttons) drawn from the demo data, with presets and custom colours, border thickness, corner rounding and mouse shape. A preview shows how big it is on a 16:9 and a 4:3 picture (with a rough HUD guide), you can drag it anywhere on the video (it snaps to the edges and the middle) or pick one of the position presets
+- **Camera and weapon**: weapon bob and recoil, viewmodel, hand, the classic AWP / scout scope (`cl_sniper_show_inaccuracy 0`) and first-person bullet tracers on/off (`r_drawtracers_firstperson`)
+- **Kills at the end of a round are not cut off**: a round ends the moment the last enemy dies, so those clips now run past the round end (at least 2 seconds after it, and never into the next round)
 - Render queue with progress, per-job diagnostics export, music and transitions
 - Dark and light themes
 
@@ -78,6 +80,23 @@ Recording can't cost you a ban because VAC is switched off for the session, and 
 - Automated tests (`tests/test_safety.py`) run on every build. A change that removes the lock fails the build.
 
 Since the source is open, anyone can edit their own copy. The guarantee covers the released app only.
+
+## Not tested yet
+
+These features are built but I have not been able to check them in a real CS2 + HLAE session, so treat them as experimental and expect some rough edges:
+
+- Player voices, including the choice of everyone / my team / enemy team / only the watched player (it works out each player's slot number and team from the demo and sets `tv_listen_voice_indices`; I could not check that the slot numbers match the game's voice slots)
+- TrueView
+- ReShade presets
+- X-Ray and X-Ray colours
+- Killfeed colours "watched player vs the enemy": the setting applies to every player in the job (each clip uses the player it follows as the "watched" one)
+- Killfeed appearance
+- Skybox presets: not all of them have been tested
+- The 4K preset and frame rates above 120 FPS
+- HUD modes: only the live-player HUD has been tested
+- Background music
+- Depth of field (DOF)
+- New in 3.5 (written from public documentation, not run in the game): the classic AWP / scout scope, the first-person tracers option, the extra recording time after a round-ending kill, and the free input overlay position
 
 ## Known limitations
 

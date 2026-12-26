@@ -47,7 +47,7 @@ WEB = paths.RES_DIR / "web"
 STATE_FILE = HERE / "studio_state.json"
 QUEUE_FILE = HERE / "queue.json"
 PORT = 8765
-VERSION = "3.4"
+VERSION = "3.6"
 
 LOCK = threading.RLock()
 
@@ -561,7 +561,7 @@ class Handler(BaseHTTPRequestHandler):
             if d.get("kill_ids"):
                 ids = set(d["kill_ids"])
                 kills = [k for k in kills if k["id"] in ids]
-            clips = build_clips(kills, demo["rounds"], float(d.get("pad", 3.0)), float(d.get("gap", 12.0)))
+            clips = build_clips(kills, demo["rounds"], float(d.get("pad", 3.0)), float(d.get("gap", 12.0)), float(d.get("tail", 2.0)))
             if d.get("multi_only"):
                 clips = [c for c in clips if c["kills"] > 1]
             return {"clips": clips}
@@ -754,7 +754,7 @@ def selftest() -> int:
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     port = httpd.server_address[1]
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    for url in ("/", "/web/app.js", "/web/skins.js", "/web/vmview.js", "/web/assets/items.json", "/web/assets/weapons/manifest.json", "/web/assets/radars/de_inferno.png",
+    for url in ("/", "/web/app.js", "/web/skins.js", "/web/assets/items.json", "/web/assets/weapons/manifest.json", "/web/assets/radars/de_inferno.png",
                 "/web/assets/maps/de_inferno.webp", "/api/state", "/api/maps"):
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{port}{url}", timeout=10) as r:

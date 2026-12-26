@@ -131,6 +131,7 @@ DEFAULT_STYLE = {
     # X-ray = CS2's own spectator outline (spec_show_xray). mode: "off" | "outline"
     "xray": {"mode": "off", "color_on": False, "t": "#ff5a4f", "ct": "#4fa8ff", "hide_smoke": False},
     "voices": False,                 # hear players in demos that contain voice data
+    "voices_mode": "all",            # whose voices: all | team (the watched player's team) | enemy | player (only the watched player)
     "extra_cmds": "",
 }
 
@@ -450,15 +451,54 @@ def prepare_clips(clips: list[dict], tickrate: int, preroll_s: float, fade_pad_s
 
 
 def lookup_user_ids(demo: str, clips: list[dict]) -> None:
-    """Add 'user_id' (the player's slot in this demo) to every clip, read at the clip's start tick."""
+    """Add 'user_id' (the player's slot in this demo) to every clip, read at the clip's start tick.
+    Also adds 'slots_mine' / 'slots_enemy': the slots of the player's teammates and of the other team
+    at that tick (used to pick whose voices to play)."""
     from demoparser2 import DemoParser  # imported here so --help works without it
 
     ticks = sorted({int(c["start_tick"]) for c in clips})
-    df = DemoParser(demo).parse_ticks(["steamid", "user_id"], ticks=ticks)
+    df = DemoParser(demo).parse_ticks(["steamid", "user_id", "team_num"], ticks=ticks)
     df["steamid"] = df["steamid"].astype(str)
-    lookup = {(str(s), int(t)): int(u) for s, t, u in zip(df["steamid"], df["tick"], df["user_id"])}
+    lookup, at_tick = {}, {}
+    for sid, t, u, tm in zip(df["steamid"], df["tick"], df["user_id"], df["team_num"]):
+        lookup[(str(sid), int(t))] = (int(u), int(tm))
+        at_tick.setdefault(int(t), []).append((int(u), int(tm)))
     for c in clips:
-        c["user_id"] = lookup.get((str(c["steamid"]), int(c["start_tick"])))
+        hit = lookup.get((str(c["steamid"]), int(c["start_tick"])))
+        c["user_id"] = hit[0] if hit else None
+        if hit and hit[1] in (2, 3):
+            others = [(u, tm) for u, tm in at_tick[int(c["start_tick"])] if tm in (2, 3)]
+            c["slots_mine"] = sorted(u for u, tm in others if tm == hit[1])
+            c["slots_enemy"] = sorted(u for u, tm in others if tm != hit[1])
+
+
+def _bits(slots, low: bool) -> int:
+    v = sum(1 << (s if low else s - 32) for s in slots if (s < 32) == low)
+    return v - (1 << 32) if v >= (1 << 31) else v           # the console takes it as a signed 32-bit number
+
+
+def voice_masks(clips: list[dict], mode: str) -> tuple[int, int, str | None]:
+    """(tv_listen_voice_indices, tv_listen_voice_indices_h, warning) for one CS2 session.
+    The two numbers are one 64-bit field with one bit per player slot (slots 0-31 and 32-63). -1 = everybody.
+    'team' / 'enemy' are relative to the player each clip follows. A session can only have one setting, so if its
+    clips follow players from both teams the choice is ambiguous and everybody is played instead."""
+    if mode not in ("team", "enemy", "player"):
+        return -1, -1, None
+    if any(c.get("user_id") is None for c in clips):
+        return -1, -1, "Could not read the player slots from the demo, so everyone's voice is played."
+    if mode == "player":
+        slots = {c["user_id"] for c in clips}
+    else:
+        key, other = ("slots_mine", "slots_enemy") if mode == "team" else ("slots_enemy", "slots_mine")
+        if any(key not in c for c in clips):
+            return -1, -1, "Could not read the teams from the demo, so everyone's voice is played."
+        chosen = [set(c[key]) for c in clips]
+        opposite = [set(c[other]) for c in clips]
+        if any(a & b for a in chosen for b in opposite):
+            return -1, -1, ("This session follows players from both teams, so 'my team' / 'enemy team' voices are ambiguous: "
+                            "everyone's voice is played. Make one video per team to hear one side.")
+        slots = set().union(*chosen)
+    return _bits(slots, True), _bits(slots, False), None
 
 
 def _fill(template: str, clip: dict, cfg: dict) -> str:
@@ -585,8 +625,11 @@ def build_cfg(sel: dict, cfg: dict, clips: list[dict], out_dir: Path, pass_no: i
     add("// ---- go ----")
     if style.get("voices"):
         add("// player voices: CS2 only plays them when these are set BEFORE the demo loads (-1 = every player slot)")
-        add("tv_listen_voice_indices -1")
-        add("tv_listen_voice_indices_h -1")
+        lo, hi, _w = voice_masks(clips, style.get("voices_mode", "all"))
+        if (lo, hi) != (-1, -1):
+            add(f"// whose voices: {style.get('voices_mode')} (one bit per player slot of this demo)")
+        add(f"tv_listen_voice_indices {lo}")
+        add(f"tv_listen_voice_indices_h {hi}")
     pov = pov_for(clips[0])
     if pov:
         add("// the live-player HUD must be chosen BEFORE the demo loads (HLAE: mirv_pov)")
@@ -888,7 +931,7 @@ def encode_take(ffmpeg: str, video: Path, audio: Path | None, out: Path, run_cfg
 
     graph, label = effects.build_filter_graph(
         st, W, H, fps, mask_index=mask_idx, overlay_index=overlay_idx,
-        overlay_xy=input_overlay.overlay_xy_expr(opts["corner"]), weather_index=weather_idx,
+        overlay_xy=input_overlay.overlay_xy_expr(opts), weather_index=weather_idx,
     )
     cmd += ["-filter_complex", graph, "-map", label]
     if audio:
@@ -1102,6 +1145,11 @@ def plan_job(sel: dict, cfg: dict, style: dict | None, log=print) -> dict:
     groups: dict[str, list[dict]] = {}
     for c in clips:
         groups.setdefault(str(c["steamid"]) if live else "all", []).append(c)
+    if sty.get("voices") and sty.get("voices_mode", "all") != "all":
+        for g in groups.values():
+            w = voice_masks(g, sty["voices_mode"])[2]
+            if w and w not in warnings:
+                warnings.append(w)
     passes = [{"no": i + 1, "clips": g, "cfg_text": build_cfg(sel, run_cfg, g, out_dir, i + 1)}
               for i, g in enumerate(groups.values())]
     clips = [c for ps in passes for c in ps["clips"]]          # recording order

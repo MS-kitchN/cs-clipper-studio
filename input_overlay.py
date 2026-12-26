@@ -19,6 +19,7 @@ def default_options() -> dict:
     """Defaults = the 'rigid' look: thin crisp borders, square-ish keys, red when pressed."""
     return {
         "on": False, "corner": "bottom-left", "scale": 100, "opacity": 95,
+        "pos_x": None, "pos_y": None,       # free position, 0-100 % across the room left inside the video (None = use `corner`)
         "color": "#e5383b",                 # fill of a pressed key
         "key_color": "#0d0d12",             # fill of a key that is not pressed
         "key_opacity": 70,                  # how solid the idle key fill is (%)
@@ -163,21 +164,41 @@ def draw(pressed: set, opts: dict, video_height: int = 1080):
     return im.resize((max(1, im.width // SS), max(1, im.height // SS)), Image.LANCZOS)
 
 
-def position(corner: str, overlay_size, video_size, margin_frac=0.028) -> tuple[int, int]:
+CORNER_ANCHORS = {"top-left": (0.0, 0.0), "top-right": (1.0, 0.0), "bottom-left": (0.0, 1.0), "bottom-right": (1.0, 1.0)}
+MARGIN = 0.028                              # gap to the video edge, as a fraction of the video height
+
+
+def anchor(opts: dict) -> tuple[float, float]:
+    """Where the overlay sits as (x, y) fractions 0..1 of the free room inside the video margin.
+    0,0 = top-left corner, 1,1 = bottom-right corner, 0.5,0.5 = centred. A free position (pos_x/pos_y,
+    in percent) wins over the older `corner` setting."""
+    def pct(v):
+        try:
+            return min(1.0, max(0.0, float(v) / 100.0))
+        except (TypeError, ValueError):
+            return None
+    ax, ay = pct(opts.get("pos_x")), pct(opts.get("pos_y"))
+    if ax is not None and ay is not None:
+        return ax, ay
+    return CORNER_ANCHORS.get(opts.get("corner"), CORNER_ANCHORS["bottom-left"])
+
+
+def position(opts_or_corner, overlay_size, video_size, margin_frac=MARGIN) -> tuple[int, int]:
+    """Top-left pixel of the overlay in the video. Accepts the options dict (or an old corner name)."""
+    opts = opts_or_corner if isinstance(opts_or_corner, dict) else {"corner": opts_or_corner}
+    ax, ay = anchor(opts)
     ow, oh = overlay_size
     vw, vh = video_size
     m = int(vh * margin_frac)
-    x = m if corner.endswith("left") else vw - ow - m
-    y = m if corner.startswith("top") else vh - oh - m
-    return x, y
+    return round(m + ax * max(0, vw - ow - 2 * m)), round(m + ay * max(0, vh - oh - 2 * m))
 
 
-def overlay_xy_expr(corner: str, margin_frac=0.028) -> str:
-    """FFmpeg overlay x:y expression for a corner (margin is a fraction of the video height)."""
+def overlay_xy_expr(opts_or_corner, margin_frac=MARGIN) -> str:
+    """FFmpeg overlay x:y expression (margin is a fraction of the video height)."""
+    opts = opts_or_corner if isinstance(opts_or_corner, dict) else {"corner": opts_or_corner}
+    ax, ay = anchor(opts)
     m = f"main_h*{margin_frac}"
-    x = m if corner.endswith("left") else f"main_w-overlay_w-{m}"
-    y = m if corner.startswith("top") else f"main_h-overlay_h-{m}"
-    return f"x={x}:y={y}"
+    return f"x={m}+{ax:.4f}*max(0\\,main_w-overlay_w-2*{m}):y={m}+{ay:.4f}*max(0\\,main_h-overlay_h-2*{m})"
 
 
 def read_button_states(demo_path: str, wanted: list[tuple[str, int, int]]):

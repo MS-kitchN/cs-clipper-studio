@@ -522,7 +522,7 @@ function renderGenerator() {
         <div class="linkrow" data-open="color"><span>Color correction</span><span class="v">${esc(gname)} ${I('chev', 'sm')}</span></div>
         <div class="linkrow" data-open="visual"><span>World tint</span><span class="v">${esc(wname_)} ${I('chev', 'sm')}</span></div>
         <div class="linkrow" data-open="visual"><span>Motion blur</span><span class="v">${mb} ${I('chev', 'sm')}</span></div>
-        <div class="linkrow" data-open="camera"><span>Camera and weapon</span><span class="v">${st.camera.bob_on || st.camera.vm_on || !st.camera.recoil ? 'Custom' : 'Default'} ${I('chev', 'sm')}</span></div>
+        <div class="linkrow" data-open="camera"><span>Camera and weapon</span><span class="v">${st.camera.bob_on || st.camera.vm_on || !st.camera.recoil || st.camera.classic_scope || (st.camera.tracers || 'default') !== 'default' ? 'Custom' : 'Default'} ${I('chev', 'sm')}</span></div>
       </div></div>
       <div class="card"><h3>Input overlay</h3>
         <div class="row"><label class="check grow"><input type="checkbox" data-k="style.inputs.on"> Use input overlay</label><button class="btn sm" id="g-inputs">Configure</button></div>
@@ -655,7 +655,7 @@ if (!window._seqKeys) {
 
 // --- changing a clip
 function fitRange(c, s, e, keep) {          // keep = which side the user is moving ('s' | 'e'), the other side stays put
-  const r = roundOf(c.round), lo = r.live_tick, hi = Math.max(r.end_tick, c.end_tick);
+  const r = roundOf(c.round), lo = r.live_tick, hi = Math.max(r.end_tick + 3 * TICK, c.end_tick);   // a clip may run a little past the round end (the round_end event fires on the last kill)
   s = Math.round(s); e = Math.round(e);
   if (keep === 's') { s = clamp(s, lo, hi - MIN_CLIP); e = clamp(e, s + MIN_CLIP, hi); }
   else { e = clamp(e, lo + MIN_CLIP, hi); s = clamp(s, lo, e - MIN_CLIP); }
@@ -1042,16 +1042,14 @@ function colorDialog() {
 // viewmodel presets: they only fill the four numbers below (the game gets the numbers, not the preset command)
 const VM_PRESETS = { desktop: ['1 \u00b7 Desktop', 60, 1, 1, -1], couch: ['2 \u00b7 Couch', 68, 2, 2, -2], classic: ['3 \u00b7 Classic', 68, 2.5, 0, -1.5] };
 const VM_DEFAULT = [68, 2.5, 0, -1.5];
-const VM_WEAPONS = [['ak47', 'AK-47'], ['m4a1_silencer', 'M4A1-S'], ['m4a1', 'M4A4'], ['awp', 'AWP'], ['deagle', 'Deagle'], ['usp_silencer', 'USP-S'], ['glock', 'Glock-18'], ['knife_karambit', 'Karambit']];
 
 function cameraDialog() {
   const cam = S.style.camera;
   if (!cam.vm_hand) cam.vm_hand = 'default';
-  S.vmWeapon = S.vmWeapon || 'ak47';
   // the sliders only start at a sensible range: typing a number outside it is allowed and widens the slider (HLAE does not cap these)
   const vsl = (k, label, hint, a, b, step) => `<div class="vmrow"><div class="vmh"><code>${label}</code><span>${hint}</span></div><div class="slider"><input type="range" data-free data-k="style.camera.${k}" min="${a}" max="${b}" step="${step}"><output></output></div></div>`;
   modal({
-    title: 'Camera and weapon', wide: true, onClose: () => { persist(); S.tab === 'gen' && renderGenerator(); },
+    title: 'Camera and weapon', onClose: () => { persist(); S.tab === 'gen' && renderGenerator(); },
     body: `<div class="note info" style="margin-bottom:14px">These set CS2 console variables before the first clip. If a value has no effect, the game may clamp it.</div>
       <label class="check"><input type="checkbox" data-k="style.camera.bob_on"><b>Weapon bob</b></label>
       <div class="grid2" style="margin:6px 0 14px 25px">
@@ -1060,11 +1058,11 @@ function cameraDialog() {
         <label class="field">Lowering while running<input type="number" data-k="style.camera.bob_lower" step="1" min="0" max="40"></label>
         <label class="check" style="margin-top:20px"><input type="checkbox" data-k="style.camera.new_bob"> New bob animation</label></div>
       <label class="check"><input type="checkbox" data-k="style.camera.recoil"><b>Weapon recoil</b> <span class="muted">(visual kick of the weapon model)</span></label>
+      <label class="check" style="margin-top:10px"><input type="checkbox" data-k="style.camera.classic_scope"><b>Classic AWP / scout scope</b> <span class="muted">(old plain scope, without the newer inaccuracy lines)</span></label>
+      <div class="muted" style="font-size:11.5px;margin:2px 0 0 25px"><span class="mono">cl_sniper_show_inaccuracy 0</span> &mdash; the same as Settings &gt; Game &gt; Sniper Sights &gt; Show Scoped Sniper Rifle Inaccuracy &gt; No.</div>
+      <label class="field" style="margin-top:12px;max-width:330px">First-person bullet tracers <span class="muted"><span class="mono">r_drawtracers_firstperson</span></span><select data-k="style.camera.tracers"><option value="default">Leave as is</option><option value="on">Show (true)</option><option value="off">Hide (false)</option></select></label>
       <label class="check" style="margin-top:14px"><input type="checkbox" data-k="style.camera.vm_on"><b>Custom viewmodel</b></label>
       <div class="vm" id="vm-box">
-        <div class="vm-left"><div class="vm-view" id="vm-view"><canvas id="vm-gl" class="vm-gl"></canvas><div class="vm-cross"></div><div class="vm-arm" id="vm-arm"></div><div class="vm-gun" id="vm-gun"><span class="wi" id="vm-icon"></span></div></div>
-          <div class="vm-weps" id="vm-weps">${VM_WEAPONS.map(([f, n]) => `<button class="btn sm" data-w="${f}">${n}</button>`).join('')}<button class="btn sm" id="vm-inspect" style="margin-left:auto">Inspect</button></div>
-          <div class="muted" id="vm-note" style="font-size:11px;margin-top:8px"></div></div>
         <div class="vm-right">
           <div class="vmlabel">Presets</div><div class="vm-btns" id="vm-presets">${Object.entries(VM_PRESETS).map(([k, v]) => `<button class="btn sm" data-p="${k}">${v[0]}</button>`).join('')}<span class="muted" id="vm-custom">Custom</span></div>
           <div class="vmlabel">Hand <code>cl_prefer_lefthanded</code></div><div class="vm-btns" id="vm-hand"><button class="btn sm" data-h="default">Leave as is</button><button class="btn sm" data-h="right">Right</button><button class="btn sm" data-h="left">Left</button></div>
@@ -1076,48 +1074,17 @@ function cameraDialog() {
     actions: [{ label: 'Confirm', primary: true }],
     onOpen: mm => {
       const root = mm.body;
-      const sync = () => { drawVm(root); $$('#vm-weps [data-w]', root).forEach(b => b.classList.toggle('on', b.dataset.w === S.vmWeapon)); $$('#vm-hand [data-h]', root).forEach(b => b.classList.toggle('on', b.dataset.h === cam.vm_hand));
+      const sync = () => { $$('#vm-hand [data-h]', root).forEach(b => b.classList.toggle('on', b.dataset.h === cam.vm_hand));
         const hit = Object.entries(VM_PRESETS).find(([, v]) => v[1] === +cam.vm_fov && v[2] === +cam.vm_x && v[3] === +cam.vm_y && v[4] === +cam.vm_z);
         $$('#vm-presets [data-p]', root).forEach(b => b.classList.toggle('on', !!hit && hit[0] === b.dataset.p)); $('#vm-custom', root).classList.toggle('on', !hit); $('#vm-box', root).classList.toggle('off', !cam.vm_on); };
       const fill = vals => { [cam.vm_fov, cam.vm_x, cam.vm_y, cam.vm_z] = vals; cam.vm_on = true; $('[data-k="style.camera.vm_on"]', root).checked = true; ['vm_fov', 'vm_x', 'vm_y', 'vm_z'].forEach(k => { const el = $(`[data-k="style.camera.${k}"]`, root); el.value = cam[k]; showVal(el, cam[k]); }); persist(); sync(); };
       wire(root, k => { if (k.startsWith('style.camera.vm_')) sync(); });
-      $$('#vm-weps [data-w]', root).forEach(b => b.onclick = () => { S.vmWeapon = b.dataset.w; sync(); });
       $$('#vm-presets [data-p]', root).forEach(b => b.onclick = () => fill(VM_PRESETS[b.dataset.p].slice(1)));
       $$('#vm-hand [data-h]', root).forEach(b => b.onclick = () => { cam.vm_hand = b.dataset.h; if (b.dataset.h !== 'default') { cam.vm_on = true; $('[data-k="style.camera.vm_on"]', root).checked = true; } persist(); sync(); });
       $('#vm-reset', root).onclick = () => fill(VM_DEFAULT);
-      root._gl = typeof VmGL !== 'undefined' ? VmGL.create($('#vm-gl', root)) : null;
-      $('#vm-view', root).classList.toggle('gl', !!root._gl);
-      $('#vm-note', root).textContent = root._gl
-        ? 'Simple 3D preview drawn by this app with the same kind of camera as the game (FOV and offsets). The weapon and arms are plain shapes, not CS2 models, so it shows how your numbers move and scale the weapon. CS2 itself has the final say.'
-        : 'Schematic preview (your browser has no WebGL): a flat weapon picture moved and scaled by your numbers. CS2 itself has the final say.';
-      $('#vm-inspect', root).onclick = () => { const t0 = performance.now(); const step = now => { const k = Math.min(1, (now - t0) / 2200); drawVm(root, k < 1 ? k : 0); if (k < 1) requestAnimationFrame(step); }; requestAnimationFrame(step); };
       sync();
     },
   });
-}
-// the schematic: gun size follows the FOV, its position follows the three offsets (right-handed; mirrored for the left hand)
-function drawVm(root, inspect = 0) {
-  const cam = S.style.camera, view = $('#vm-view', root), gun = $('#vm-gun', root), icon = $('#vm-icon', root);
-  if (root._gl) {                                              // the 3D preview (web/vmview.js)
-    root._gl.draw({ fov: +cam.vm_fov || 68, x: +cam.vm_x || 0, y: +cam.vm_y || 0, z: +cam.vm_z || 0, hand: cam.vm_hand === 'left' ? 'left' : 'right', weapon: S.vmWeapon, inspect });
-    return;
-  }
-  const W = view.clientWidth, H = view.clientHeight, m = S.wm?.[S.vmWeapon] || [80, 32];
-  const h = Math.max(22, H * 0.2), w = h * m[0] / m[1];
-  const target = Math.min(W * 0.62, H * 0.52 * m[0] / m[1]);           // on-screen length of the gun at fov 68
-  const scale = target / w * (Math.tan(68 * Math.PI / 360) / Math.tan(Math.min(90, Math.max(30, +cam.vm_fov || 68)) * Math.PI / 360)) * (1 - 0.07 * (+cam.vm_y || 0));
-  icon.style.cssText = `width:${w}px;height:${h}px;--src:url(/web/assets/weapons/${S.vmWeapon}.svg)`;
-  const left = cam.vm_hand === 'left';
-  let cx = W * 0.66 + (+cam.vm_x || 0) * W * 0.035, cy = H * 0.74 - (+cam.vm_z || 0) * H * 0.04 - (+cam.vm_y || 0) * H * 0.012;
-  if (left) cx = W - cx;
-  gun.style.width = w + 'px'; gun.style.height = h + 'px';
-  const ang = left ? -11 : 11, sx = left ? scale : -scale;       // the icons face right, a right-handed viewmodel points left
-  gun.style.transform = `translate(${cx - w / 2}px, ${cy - h / 2}px) rotate(${ang}deg) scale(${sx}, ${scale})`;
-  // the arm hangs from the grip (a point on the gun, turned and scaled like the gun) down out of the picture
-  const dx = (0.4 - 0.5) * w * sx, dy = (0.62 - 0.5) * h * scale, a = ang * Math.PI / 180;
-  const gx = cx + dx * Math.cos(a) - dy * Math.sin(a), gy = cy + dx * Math.sin(a) + dy * Math.cos(a);
-  const aw = Math.max(26, h * scale * 0.95), arm = $('#vm-arm', root);
-  arm.style.cssText = `width:${aw}px;height:${Math.max(40, H - gy + aw)}px;left:${gx - aw / 2}px;top:${gy - aw * 0.2}px;transform:rotate(${left ? 24 : -24}deg)`;
 }
 
 const OVERLAY_PRESETS = {
@@ -1126,45 +1093,104 @@ const OVERLAY_PRESETS = {
   soft: { label: 'Soft (pink)', v: { color: '#e8467c', key_color: '#0e0e14', key_opacity: 62, border_color: '#ffffff', border_pressed: '#ffffff', border_width: 2, radius: 17, text_color: '#ffffff', mouse_shape: 'gaming' } },
 };
 
+// where the overlay sits: 3x3 grid + a few extra spots (percent across the free room inside the video margin)
+const IO_GRID = [[0, 0], [50, 0], [100, 0], [0, 50], [50, 50], [100, 50], [0, 100], [50, 100], [100, 100]];
+const IO_SPOTS = [['Under crosshair', 50, 62], ['Above HUD, left', 0, 82], ['Above HUD, right', 100, 82]];
+const IO_CORNERS = { 'top-left': [0, 0], 'top-right': [100, 0], 'bottom-left': [0, 100], 'bottom-right': [100, 100] };
+const IO_MARGIN = 0.028;                      // same gap to the video edge as input_overlay.MARGIN
+
 function inputsDialog() {
-  let timer, root;
+  const io = S.style.inputs;
+  if (io.pos_x == null || io.pos_y == null) [io.pos_x, io.pos_y] = IO_CORNERS[io.corner] || IO_CORNERS['bottom-left'];
+  const st = S.style, wv = +st.width || 1920, hv = +st.height || 1080;
+  const finalAspect = st.stretch43 ? (wv / hv > 1.4 ? wv / hv : 16 / 9) : wv / hv;     // size of the finished video
+  S.ioAspect = S.ioAspect || (finalAspect < 1.5 ? '4:3' : '16:9');
+  let root, nat = { w: 0, h: 0 };
   const slider = (k, label, min, max) => `<label class="field">${label}<div class="slider"><input type="range" data-k="style.inputs.${k}" min="${min}" max="${max}"><output></output></div></label>`;
   const color = (k, label) => `<label class="field">${label}<input type="color" data-k="style.inputs.${k}"></label>`;
   modal({
-    title: 'Input overlay', onClose: () => { persist(); updateInputPreview(); },
-    body: `<div class="preview-box" style="margin:0 0 14px;min-height:150px;background:#3b4a3b"><img id="io-img" style="max-height:150px" alt="preview"></div>
-      <label class="check"><input type="checkbox" data-k="style.inputs.on"> Show the overlay in the video</label>
-      <div class="section-title" style="margin-top:14px">Look</div>
-      <div class="row wrap" id="io-presets">${Object.entries(OVERLAY_PRESETS).map(([id, p]) => `<button class="btn sm" data-preset="${id}">${p.label}</button>`).join('')}</div>
-      <div class="grid2" style="margin-top:12px">
-        ${color('color', 'Pressed key fill')}${color('key_color', 'Idle key fill')}
-        ${color('border_color', 'Border')}${color('border_pressed', 'Border (pressed)')}
-        ${slider('border_width', 'Border thickness (px, 0 = none)', 0, 8)}${slider('radius', 'Corner rounding (%)', 0, 50)}
-        ${slider('key_opacity', 'Idle key fill (%)', 0, 100)}${color('text_color', 'Letter colour')}
-        <label class="field">Mouse shape<select data-k="style.inputs.mouse_shape"><option value="capsule">Capsule</option><option value="block">Block</option><option value="gaming">Gaming mouse</option><option value="slim">Slim (long, straight)</option></select></label>
-        ${slider('label_size', 'Letter size (%)', 60, 150)}</div>
-      <div class="section-title" style="margin-top:14px">Position and size</div><div class="row wrap">${S.meta.corners.map(c => `<label class="opt ${S.style.inputs.corner === c ? 'on' : ''}" style="padding:7px 12px"><input type="radio" name="corner" data-k="style.inputs.corner" value="${c}"><b style="font-weight:550">${c.replace('-', ' ')}</b></label>`).join('')}</div>
-      <div class="grid2" style="margin-top:12px">${slider('scale', 'Size (%)', 50, 220)}${slider('opacity', 'Overall opacity (%)', 20, 100)}
-        <div class="col" style="gap:2px;margin-top:6px"><label class="check"><input type="checkbox" data-k="style.inputs.show_mouse"> Mouse buttons</label><label class="check"><input type="checkbox" data-k="style.inputs.show_extra"> Shift / crouch / jump row</label></div></div>
-      <div class="muted" style="margin-top:12px;font-size:11px">The key presses come from the demo itself, so they match what the player did, tick by tick.</div>`,
+    title: 'Input overlay', wide: true, onClose: () => { persist(); updateInputPreview(); },
+    body: `<div class="io">
+      <div class="io-left">
+        <div class="io-bar">
+          <div class="io-tabs" id="io-aspect"><button class="btn sm" data-a="16:9">16:9</button><button class="btn sm" data-a="4:3">4:3</button></div>
+          <label class="check"><input type="checkbox" id="io-hud" checked> HUD guide</label>
+        </div>
+        <div class="io-frame" id="io-frame"><div class="io-hudg"><i class="radar"></i><i class="kills"></i><i class="hp"></i><i class="ammo"></i><i class="money"></i></div><i class="io-cross"></i>
+          <i class="io-snap v" id="io-sv"></i><i class="io-snap h" id="io-sh"></i><img id="io-img" alt="overlay" draggable="false"></div>
+        <div class="muted io-info" id="io-info"></div>
+        <label class="check" style="margin-top:12px"><input type="checkbox" data-k="style.inputs.on"> Show the overlay in the video</label>
+        <div class="muted" style="margin-top:10px;font-size:11px">Drag the overlay anywhere (it snaps to the edges and the middle, hold Alt to move freely). The key presses come from the demo itself, tick by tick. The overlay is added after the 4:3 stretch, so keys stay square either way. The HUD sketch is only a rough guide.</div>
+      </div>
+      <div class="io-right">
+        <div class="section-title" style="margin-top:0">Position</div>
+        <div class="io-pos"><div class="io-grid" id="io-grid">${IO_GRID.map(([x, y]) => `<button class="btn" data-pos="${x},${y}" title="${x}% across, ${y}% down"><i></i></button>`).join('')}</div>
+          <div class="io-spots" id="io-spots">${IO_SPOTS.map(([n, x, y]) => `<button class="btn sm" data-pos="${x},${y}">${n}</button>`).join('')}</div></div>
+        <div class="col" style="gap:8px;margin-top:10px">${slider('pos_x', 'Across (%)', 0, 100)}${slider('pos_y', 'Down (%)', 0, 100)}${slider('scale', 'Size (%)', 50, 220)}${slider('opacity', 'Overall opacity (%)', 20, 100)}</div>
+        <div class="row wrap" style="gap:18px;margin-top:10px"><label class="check"><input type="checkbox" data-k="style.inputs.show_mouse"> Mouse buttons</label><label class="check"><input type="checkbox" data-k="style.inputs.show_extra"> Shift / crouch / jump row</label></div>
+        <div class="section-title" style="margin-top:18px">Look</div>
+        <div class="row wrap" id="io-presets">${Object.entries(OVERLAY_PRESETS).map(([id, p]) => `<button class="btn sm" data-preset="${id}">${p.label}</button>`).join('')}</div>
+        <div class="grid2" style="margin-top:12px">
+          ${color('color', 'Pressed key fill')}${color('key_color', 'Idle key fill')}
+          ${color('border_color', 'Border')}${color('border_pressed', 'Border (pressed)')}
+          ${color('text_color', 'Letter colour')}
+          <label class="field">Mouse shape<select data-k="style.inputs.mouse_shape"><option value="capsule">Capsule</option><option value="block">Block</option><option value="gaming">Gaming mouse</option><option value="slim">Slim (long, straight)</option></select></label></div>
+        <div class="col" style="gap:8px;margin-top:10px">${slider('border_width', 'Border thickness (px, 0 = none)', 0, 8)}${slider('radius', 'Corner rounding (%)', 0, 50)}${slider('key_opacity', 'Idle key fill (%)', 0, 100)}${slider('label_size', 'Letter size (%)', 60, 150)}</div>
+      </div></div>`,
     actions: [{ label: 'Confirm', primary: true }],
     onOpen: mm => {
       root = mm.el;
+      const body = mm.body, frame = $('#io-frame', body), img = $('#io-img', body);
       const refresh = liveTrigger(() => prev());
-      wire(mm.body, k => {
-        if (k === 'style.inputs.corner') $$('.opt', mm.body).forEach(o => o.classList.toggle('on', $('input', o).checked));
-        refresh();
-      });
-      $$('#io-presets [data-preset]', mm.body).forEach(btn => btn.onclick = () => {
-        Object.assign(S.style.inputs, OVERLAY_PRESETS[btn.dataset.preset].v);
-        $$('[data-k^="style.inputs."]', mm.body).forEach(el => {     // show the new values in the controls
+      const setPos = (x, y, save = true) => {
+        io.pos_x = Math.round(Math.min(100, Math.max(0, x)) * 10) / 10; io.pos_y = Math.round(Math.min(100, Math.max(0, y)) * 10) / 10;
+        for (const k of ['pos_x', 'pos_y']) { const el = $(`[data-k="style.inputs.${k}"]`, body); el.value = io[k]; showVal(el, io[k]); }
+        place(); if (save) persist();
+      };
+      // the overlay image is drawn for a 1080-high video: everything below is in those units, shown as percentages of the frame
+      function place() {
+        const ar = S.ioAspect === '4:3' ? 4 / 3 : 16 / 9, W = 1080 * ar, H = 1080, m = IO_MARGIN * H;
+        frame.style.setProperty('--ar', ar);
+        $$('#io-aspect [data-a]', body).forEach(b => b.classList.toggle('on', b.dataset.a === S.ioAspect));
+        $$('[data-pos]', body).forEach(b => { const [x, y] = b.dataset.pos.split(',').map(Number); b.classList.toggle('on', x === +io.pos_x && y === +io.pos_y); });
+        if (!nat.w) return;
+        const x = m + io.pos_x / 100 * Math.max(0, W - nat.w - 2 * m), y = m + io.pos_y / 100 * Math.max(0, H - nat.h - 2 * m);
+        img.style.cssText = `left:${x / W * 100}%;top:${y / H * 100}%;width:${nat.w / W * 100}%`;
+        $('#io-info', body).textContent = `Overlay is ${Math.round(nat.w / W * 100)}% of the width and ${Math.round(nat.h / H * 100)}% of the height of a ${S.ioAspect} picture (${Math.round(nat.w)} \u00d7 ${Math.round(nat.h)} px at 1080 high).`;
+      }
+      img.onload = () => { nat = { w: img.naturalWidth, h: img.naturalHeight }; place(); };
+      wire(body, k => { if (k === 'style.inputs.pos_x' || k === 'style.inputs.pos_y') place(); else refresh(); });
+      $$('#io-aspect [data-a]', body).forEach(b => b.onclick = () => { S.ioAspect = b.dataset.a; place(); });
+      $('#io-hud', body).onchange = e => frame.classList.toggle('nohud', !e.target.checked);
+      $$('[data-pos]', body).forEach(b => b.onclick = () => setPos(...b.dataset.pos.split(',').map(Number)));
+      $$('#io-presets [data-preset]', body).forEach(btn => btn.onclick = () => {
+        Object.assign(io, OVERLAY_PRESETS[btn.dataset.preset].v);
+        $$('[data-k^="style.inputs."]', body).forEach(el => {     // show the new values in the controls
           const v = get(S, el.dataset.k);
           if (el.type === 'checkbox') el.checked = !!v; else if (el.type !== 'radio') el.value = v ?? '';
           showVal(el, v);
         });
         persist(); refresh(); toast && toast(`Look: ${OVERLAY_PRESETS[btn.dataset.preset].label}`);
       });
-      prev();
+      // drag the overlay itself
+      let drag = null;
+      img.onpointerdown = e => { const r = img.getBoundingClientRect(); drag = { gx: e.clientX - r.left, gy: e.clientY - r.top }; img.setPointerCapture(e.pointerId); img.classList.add('drag'); e.preventDefault(); };
+      img.onpointermove = e => {
+        if (!drag) return;
+        const fr = frame.getBoundingClientRect(), sc = fr.height / 1080, W = 1080 * fr.width / fr.height, m = IO_MARGIN * 1080;
+        const room = (a, n) => Math.max(1, a - n - 2 * m);
+        let px = ((e.clientX - drag.gx - fr.left) / sc - m) / room(W, nat.w) * 100, py = ((e.clientY - drag.gy - fr.top) / sc - m) / room(1080, nat.h) * 100;
+        px = Math.min(100, Math.max(0, px)); py = Math.min(100, Math.max(0, py));
+        let sx = false, sy = false;
+        if (!e.altKey) for (const g of [0, 50, 100]) { if (Math.abs(px - g) < 2.5) { px = g; sx = true; } if (Math.abs(py - g) < 2.5) { py = g; sy = true; } }
+        const sv = $('#io-sv', body), sh = $('#io-sh', body);
+        sv.style.display = sx ? 'block' : 'none'; sv.style.left = (m + px / 100 * room(W, nat.w) + nat.w / 2) / W * 100 + '%';
+        sh.style.display = sy ? 'block' : 'none'; sh.style.top = (m + py / 100 * room(1080, nat.h) + nat.h / 2) / 1080 * 100 + '%';
+        setPos(px, py, false);
+      };
+      const end = () => { if (!drag) return; drag = null; img.classList.remove('drag'); $('#io-sv', body).style.display = $('#io-sh', body).style.display = 'none'; persist(); };
+      img.onpointerup = end; img.onpointercancel = end;
+      place(); prev();
     },
   });
   async function prev() { try { const b = await api('/api/preview/inputs', { inputs: S.style.inputs }); setBlobSrc($('#io-img', root), b); } catch { /* optional */ } }
@@ -1214,7 +1240,8 @@ function elementsDialog() {
         <label class="field">Grenade trail width (0 = game default)<input type="number" data-k="${E}trails.width" min="0" step="0.5"></label></div>
       <div class="section-title" style="margin-top:18px">Sound</div>
       <label class="check"><input type="checkbox" data-k="style.voices"> Player voices</label>
-      <div class="muted" style="font-size:11.5px;margin-top:4px">Plays everyone's voice chat if the demo contains it (CS2 only does this when <span class="mono">tv_listen_voice_indices</span> is set before the demo loads, which this option does). Valve matchmaking demos have no voice. FACEIT demos can have it (reports online are mixed, so it depends on the demo); if a demo has none, the video is simply silent for voices. It needs <b>Record audio</b> to be on. Hearing only your teammates is not offered: it needs player-slot numbers that I could not verify.</div>`,
+      <label class="field" style="margin:8px 0 0 25px;max-width:360px">Whose voices<select data-k="style.voices_mode"><option value="all">Everyone</option><option value="team">My team (the player the clip follows)</option><option value="enemy">The enemy team</option><option value="player">Only the player the clip follows</option></select></label>
+      <div class="muted" style="font-size:11.5px;margin-top:6px">Plays voice chat if the demo contains it. CS2 only does this when <span class="mono">tv_listen_voice_indices</span> is set before the demo loads, which this option does. Valve matchmaking demos have no voice. FACEIT demos can have it (reports online are mixed, so it depends on the demo), and some recordings only hold one team. It needs <b>Record audio</b> to be on. "My team" and "Enemy" follow each clip's player, so they stay right after the half-time side swap. One CS2 session can only have one setting: with the live HUD every player gets their own session; otherwise, if a video follows players from both teams, everyone is played and the app tells you.</div>`,
     actions: [{ label: 'Confirm', primary: true }],
     onOpen: mm => {
       const sync = () => { $$('.crow', mm.body).forEach(r => r.classList.toggle('on', !!get(S, r.dataset.en))); $('.crow[data-en$="killfeed.on"]', mm.body).dataset.mode = S.style.elements.killfeed.mode; };
