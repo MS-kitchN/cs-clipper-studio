@@ -19,7 +19,7 @@
 > **Checklist before FACEIT or ESEA**
 >
 > 1. Close CS2, HLAE and the app completely. Check Task Manager.
-> 2. Delete `cs_clipper_run.cfg` (the app writes it into `game/csgo/cfg` in your CS2 folder), and remove ReShade if you installed it.
+> 2. Delete `cs_clipper_run.cfg` and `cs_clipper_cine.cfg` (the app writes them into `game/csgo/cfg` in your CS2 folder), and remove ReShade if you installed it.
 > 3. In Steam, right-click CS2, open Properties > Installed Files, and click Verify integrity. This repairs modified game files, but it won't delete extra files like ReShade.
 > 4. Restart the PC. FACEIT's anti-cheat driver loads when the PC boots, and [FACEIT's support page](https://support.faceit.com/hc/en-us/articles/9394666828188-What-is-FACEIT-Anti-cheat-and-how-does-it-work) says that to re-enable it and play Counter-Strike on FACEIT, you just restart your PC.
 > 5. Launch CS2 through Steam, not a shortcut.
@@ -70,6 +70,7 @@ Tip: do a short test first with **Settings, Run HUD test**.
 - **Crossfades are safe**: with a crossfade on, every clip is recorded a little longer on both sides, so kills near a clip edge are not lost in the blend
 - **In-game elements** (like the reference tools): change the sky and cloud colours, killfeed colours and look, smoke, grenade-trail and team-marker colours, and reduce the flashbang effect. Every row is off until ticked
 - **X-Ray**: CS2's spectator outline through walls, recolourable per team. (CS2 and HLAE offer no solid-fill or skeleton X-ray, so none is faked)
+- **Cinematic tab (new in 3.7)**: give any clip a third-person camera shot instead of the player's eyes: *Hero low angle* (low, wide-lens push-in on the player's face), *Orbit*, *Reveal pull-back*, *Chase cam*, *Over the shoulder*, *Side track* and *Crane up*. Pick the shot, where in the clip it happens (first seconds, last seconds, around the last kill or the whole clip) and how long. The shots are made from the player's real movement in the demo and played back with HLAE's camera path (`mirv_campath`); the app switches back to the player's eyes afterwards. The source is `cinematic.py` (one small function per shot, easy to add your own).
 - **Player voices**: plays the voice chat if the demo contains it (needs *Record audio*). Choose whose: everyone, your team (the player the clip follows), the enemy team, or only that player
 - **Environment**: falling snow, blizzard, rain, embers or dust motes, plus fog and lightning flashes, with a live preview on map pictures. These are drawn over the finished video by the app itself (they also cover the HUD and do not hide behind walls)
 - **Killfeed colours** by team, or by the watched player against the enemy; **viewmodel** editor with presets, hand and no value limits (the sliders start at a normal range and any number you type is accepted); slider values can be typed in; colour changes show live in the overlay preview; a slim, long mouse shape
@@ -107,6 +108,7 @@ These features are built but I have not been able to check them in a real CS2 + 
 - HUD modes: only the live-player HUD has been tested
 - Background music
 - Depth of field (DOF)
+- Cinematic shots (3.7): written from HLAE's documentation and community notes, not run in the game. Things that may need adjusting: whether the camera path file times (the demo's game clock) and angles line up, whether CS2 shows the player's model with `spec_mode 3` while the path is on (the command is editable on the Cinematic tab), whether the HUD hiding and the return to first person work, and the camera can pass through walls. Try one short clip first
 - New in 3.5 (written from public documentation, not run in the game): the classic AWP / scout scope, the first-person tracers option, the extra recording time after a round-ending kill, and the free input overlay position
 
 ## Known limitations

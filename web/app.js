@@ -144,17 +144,28 @@ function renderRail() {
   const n = S.jobs.filter(j => ['ready', 'waiting', 'running', 'validating'].includes(j.status)).length;
   const b = (id, icon, tip, badge) => `<button class="${S.screen === id ? 'on' : ''}" data-go="${id}" title="${tip}">${I(icon)}${badge ? `<span class="badge">${badge}</span>` : ''}</button>`;
   const dark = resolvedMode(S.theme || { mode: 'dark' }) === 'dark';
-  $('#rail').innerHTML = `<div class="logo">${I('logo')}</div>${b('studio', 'film', 'Studio')}${b('queue', 'queue', 'Render queue', n)}${b('settings', 'gear', 'Settings')}<div class="spacer"></div>
+  $('#rail').innerHTML = `<button class="logo" id="logo-btn" title="cs-clipper Studio v${esc(S.meta?.version || '')} \u00b7 About"><img src="/web/assets/logo.svg" alt="cs-clipper Studio"></button>${b('studio', 'film', 'Studio')}${b('queue', 'queue', 'Render queue', n)}${b('settings', 'gear', 'Settings')}<div class="spacer"></div>
     <button id="mode-toggle" title="${dark ? 'Switch to light mode' : 'Switch to dark mode'}">${I(dark ? 'sun' : 'moon')}</button>${b('help', 'info', 'Help')}`;
   $$('#rail [data-go]').forEach(el => el.onclick = () => go(el.dataset.go));
+  $('#logo-btn').onclick = aboutDialog;
   $('#mode-toggle').onclick = () => setMode(dark ? 'light' : 'dark');
 }
 function renderStatus() {
   const lastSafe = [...S.jobs].reverse().find(j => j.safety?.insecure);
   const verified = lastSafe?.safety.insecure === 'verified';
-  $('#statusbar').innerHTML = `<button class="safe" id="safe-btn" title="Click for details">${I('shield')} CS2 is always launched with -insecure (VAC off)${verified ? ' \u00b7 verified on the last run' : ''}</button>
+  $('#statusbar').innerHTML = `<button class="brandchip" id="about-btn" title="About cs-clipper Studio"><img src="/web/assets/logo.svg" alt=""> cs-clipper Studio <b>v${esc(S.meta?.version || '')}</b></button><button class="safe" id="safe-btn" title="Click for details">${I('shield')} CS2 is always launched with -insecure (VAC off)${verified ? ' \u00b7 verified on the last run' : ''}</button>
     <span>HLAE ${S.check?.hlae_version || 'not found'}</span><span class="right muted">Runs on this computer</span>`;
   $('#safe-btn').onclick = safetyDialog;
+  $('#about-btn').onclick = aboutDialog;
+}
+function aboutDialog() {
+  modal({
+    title: 'About', actions: [{ label: 'Close', primary: true }],
+    body: `<div class="about"><img src="/web/assets/logo.svg" alt=""><div><div class="wordmark">cs-clipper <span>Studio</span></div><div class="muted">Version ${esc(S.meta.version)}</div></div></div>
+      <p style="margin:14px 0 6px">Turns CS2 demos into first-person highlight videos, with HLAE and FFmpeg. Everything runs on this computer.</p>
+      <p class="muted" style="margin:0 0 6px">CS2 is always started with <b>-insecure</b> and the app is only for watching demos. Not affiliated with or endorsed by Valve. Weapon icons, map pictures and radars are Valve artwork (see the README).</p>
+      <p class="muted" style="margin:0">The version number is also in the window title, the status bar and in exported diagnostics.</p>`,
+  });
 }
 function safetyDialog() {
   const lastSafe = [...S.jobs].reverse().find(j => j.safety?.insecure);
@@ -306,9 +317,9 @@ function renderStudio() {
     $('#e-path').onkeydown = e => { if (e.key === 'Enter' && e.target.value.trim()) openDemoPath(e.target.value.trim().replace(/^"|"$/g, '')); };
     return;
   }
-  m.innerHTML = `<div class="tabs"><button data-tab="players" class="${S.tab === 'players' ? 'on' : ''}">Players</button><button data-tab="gen" class="${S.tab === 'gen' ? 'on' : ''}">Video generator${S.clips.length ? ` <span class="pill">${S.clips.length}</span>` : ''}</button></div><div id="tabbody"></div>`;
+  m.innerHTML = `<div class="tabs"><button data-tab="players" class="${S.tab === 'players' ? 'on' : ''}">Players</button><button data-tab="gen" class="${S.tab === 'gen' ? 'on' : ''}">Video generator${S.clips.length ? ` <span class="pill">${S.clips.length}</span>` : ''}</button><button data-tab="cine" class="${S.tab === 'cine' ? 'on' : ''}">Cinematic${cineCount() ? ` <span class="pill">${cineCount()}</span>` : ''}</button></div><div id="tabbody"></div>`;
   $$('.tabs [data-tab]', m).forEach(b => b.onclick = () => { S.tab = b.dataset.tab; renderStudio(); });
-  S.tab === 'players' ? renderPlayers() : renderGenerator();
+  S.tab === 'players' ? renderPlayers() : S.tab === 'cine' ? renderCinematic() : renderGenerator();
 }
 
 // ------------------------------------------------------------ players tab
@@ -522,6 +533,7 @@ function renderGenerator() {
         <div class="linkrow" data-open="color"><span>Color correction</span><span class="v">${esc(gname)} ${I('chev', 'sm')}</span></div>
         <div class="linkrow" data-open="visual"><span>World tint</span><span class="v">${esc(wname_)} ${I('chev', 'sm')}</span></div>
         <div class="linkrow" data-open="visual"><span>Motion blur</span><span class="v">${mb} ${I('chev', 'sm')}</span></div>
+        <div class="linkrow" data-open="cine"><span>Cinematic camera shots</span><span class="v">${cineCount() ? cineCount() + ' of ' + S.clips.length + ' clips' : 'Off'} ${I('chev', 'sm')}</span></div>
         <div class="linkrow" data-open="camera"><span>Camera and weapon</span><span class="v">${st.camera.bob_on || st.camera.vm_on || !st.camera.recoil || st.camera.classic_scope || (st.camera.tracers || 'default') !== 'default' ? 'Custom' : 'Default'} ${I('chev', 'sm')}</span></div>
       </div></div>
       <div class="card"><h3>Input overlay</h3>
@@ -539,7 +551,7 @@ function renderGenerator() {
   const live = $('[data-live]', body); live.checked = st.hud_style === 'live';
   live.onchange = () => { st.hud_style = live.checked ? 'live' : (st.hud_style === 'live' ? 'spectator' : st.hud_style); persist(); };
   $$('[data-res]', body).forEach(b => b.onclick = () => { [st.width, st.height] = RES[b.dataset.res]; persist(); renderGenerator(); });
-  $$('[data-open]', body).forEach(b => b.onclick = () => ({ skin: skinDialog, color: colorDialog, camera: cameraDialog, sky: skyDialog, elements: elementsDialog, environment: environmentDialog }[b.dataset.open] || (() => settingsDialog('visual')))());
+  $$('[data-open]', body).forEach(b => b.onclick = () => ({ skin: skinDialog, color: colorDialog, camera: cameraDialog, sky: skyDialog, elements: elementsDialog, environment: environmentDialog, cine: () => { S.tab = 'cine'; renderStudio(); } }[b.dataset.open] || (() => settingsDialog('visual')))());
   $('#g-edit').onclick = () => settingsDialog('interface');
   $('#g-inputs').onclick = inputsDialog;
   $('#g-create').onclick = e => createPopover(e.currentTarget);
@@ -584,6 +596,64 @@ function createPopover(anchor) {
 }
 
 function clipTitle(c) { const r = roundOf(c.round); return `${r ? roundName(r) : 'R' + c.round}`; }
+
+
+// ------------------------------------------------------------ cinematic tab
+// Every clip can get one camera shot (stored on the clip as c.cine = {shot, where, seconds}). The shots themselves are
+// made in cinematic.py; this page only picks them. The little pictures are top-down sketches from /api/cinematic/preview.
+const cineCount = () => S.clips.filter(c => c.cine?.shot).length;
+const CINE_SKETCH = {};                                   // shot id -> sketch data (cached per distance)
+async function cineSketch(shot, distance) {
+  const key = shot + '@' + distance;
+  return CINE_SKETCH[key] ||= await api('/api/cinematic/preview', { shot, distance });
+}
+function cineSvg(d, w = 150, h = 96) {                   // player path = grey dots, camera path = accent line, triangles = where the camera points
+  const pts = [...d.player, ...d.cam.map(c => [c[0], c[1]])];
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const pad = 14, sc = Math.min((w - 2 * pad) / Math.max(1, x1 - x0), (h - 2 * pad) / Math.max(1, y1 - y0));
+  const X = x => pad + (x - x0) * sc + ((w - 2 * pad) - (x1 - x0) * sc) / 2, Y = y => h - pad - (y - y0) * sc - ((h - 2 * pad) - (y1 - y0) * sc) / 2;
+  const tri = (c, col) => { const a = -c[2] * Math.PI / 180, x = X(c[0]), y = Y(c[1]); const f = (r, t) => `${(x + Math.cos(a + t) * r).toFixed(1)},${(y + Math.sin(a + t) * r).toFixed(1)}`; return `<polygon points="${f(7, 0)} ${f(5, 2.5)} ${f(5, -2.5)}" fill="${col}"/>`; };
+  const line = (arr, col, dash) => `<polyline fill="none" stroke="${col}" stroke-width="1.6" ${dash ? 'stroke-dasharray="2 3"' : ''} points="${arr.map(p => X(p[0]).toFixed(1) + ',' + Y(p[1]).toFixed(1)).join(' ')}"/>`;
+  const last = d.player[d.player.length - 1], first = d.player[0];
+  return `<svg viewBox="0 0 ${w} ${h}" class="cine-svg">${line(d.player, 'var(--muted)', true)}${line(d.cam, 'var(--accent)')}
+    <circle cx="${X(first[0])}" cy="${Y(first[1])}" r="3" fill="var(--muted)"/><circle cx="${X(last[0])}" cy="${Y(last[1])}" r="4" fill="var(--text)"/>
+    ${tri(d.cam[0], 'var(--accent)')}${tri(d.cam[d.cam.length - 1], 'var(--accent)')}</svg>`;
+}
+function renderCinematic() {
+  const body = $('#tabbody'), shots = S.meta.cinematic_shots, where = S.meta.cinematic_where, cs = S.style.cinematic;
+  const opts = (sel) => `<option value="">No shot</option>` + shots.map(s => `<option value="${s.id}" ${sel === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
+  const rows = S.clips.map((c, i) => {
+    const cn = c.cine || {}, def = shots.find(s => s.id === cn.shot);
+    return `<tr data-i="${i}"><td class="n">${i + 1}</td><td><b>${esc(clipTitle(c).replace('Round ', 'R'))}</b> ${esc(c.player)}<div class="muted" style="font-size:11px">${esc(c.label || '')} \u00b7 ${secs(c.end_tick - c.start_tick).toFixed(1)}s</div></td>
+      <td><select data-f="shot">${opts(cn.shot)}</select></td>
+      <td><select data-f="where" ${cn.shot ? '' : 'disabled'}>${Object.entries(where).map(([k, v]) => `<option value="${k}" ${(cn.where || def?.where) === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></td>
+      <td><input type="number" data-f="seconds" min="1" max="30" step="0.5" style="width:70px" value="${cn.seconds || def?.seconds || ''}" ${cn.shot ? '' : 'disabled'}> <span class="muted">s</span></td></tr>`;
+  }).join('');
+  body.innerHTML = `
+    <div class="card cine-note"><b>Third-person camera shots.</b> <span class="muted">Pick a shot for a clip and the recorder flies the camera around the player for a few seconds (HLAE camera path), then goes back to his eyes. The player's model is shown and the HUD can be hidden.</span>
+      <div class="muted" style="margin-top:6px">${I('shield', 'sm')} Still CS2 with <code>-insecure</code>, offline demos only. <span class="pill warn" title="Camera paths in CS2 depend on the HLAE version. Test one short clip first.">Not tested in the game yet</span> The camera is not checked against walls.</div></div>
+    <div class="cine-grid" id="cine-grid">${shots.map(s => `<div class="cine-card" data-shot="${s.id}"><div class="cine-pic" data-pic="${s.id}"></div><b>${esc(s.name)}</b><div class="muted">${esc(s.blurb)}</div>
+      <div class="row" style="margin-top:8px"><button class="btn sm" data-all="${s.id}" ${S.clips.length ? '' : 'disabled'}>Use on all clips</button></div></div>`).join('')}</div>
+    <div class="card" style="margin-top:14px"><h3>Settings for all shots</h3><div class="grid3">
+      <label class="field">Camera distance <div class="slider"><input type="range" data-k="style.cinematic.distance" min="0.5" max="2" step="0.05"><output></output></div><span class="muted" style="font-size:11px">1 = default, higher keeps the camera farther away (helps in narrow spots)</span></label>
+      <div class="field"><label class="check" style="margin-top:22px"><input type="checkbox" data-k="style.cinematic.hide_hud"> Hide the HUD during shots</label></div>
+      <label class="field">Camera command <span class="muted" style="font-size:11px">(switches CS2 to the third-person view)</span><input type="text" data-k="style.cinematic.view_command"></label></div></div>
+    <div class="card flush" style="margin-top:14px"><div class="seq-h" style="padding:12px 16px 0"><b>Clips</b><span class="muted">${cineCount()} of ${S.clips.length} with a shot</span><span class="grow"></span><button class="btn sm" id="cine-none" ${cineCount() ? '' : 'disabled'}>Remove all shots</button></div>
+      ${S.clips.length ? `<table class="seq cine-tbl"><thead><tr><th></th><th>Clip</th><th>Shot</th><th>When</th><th>Length</th></tr></thead><tbody>${rows}</tbody></table>`
+        : `<div class="empty-small">No sequences yet. Add clips in the Video generator tab (Create sequences), then come back here.</div>`}</div>`;
+  wire(body, () => $$('[data-pic]', body).forEach(drawPic));
+  const drawPic = async el => { try { el.innerHTML = cineSvg(await cineSketch(el.dataset.pic, S.style.cinematic.distance)); } catch { /* the sketch is optional */ } };
+  $$('[data-pic]', body).forEach(drawPic);
+  $$('[data-all]', body).forEach(b => b.onclick = () => { const s = shots.find(x => x.id === b.dataset.all); S.clips.forEach(c => { c.cine = { shot: s.id, where: s.where, seconds: s.seconds }; }); persist(); renderStudio(); toast(`${s.name} set on ${S.clips.length} clip${S.clips.length > 1 ? 's' : ''}`, 'ok'); });
+  $('#cine-none', body) && ($('#cine-none', body).onclick = () => { S.clips.forEach(c => { delete c.cine; }); persist(); renderStudio(); });
+  $$('tr[data-i] [data-f]', body).forEach(el => el.onchange = () => {
+    const c = S.clips[+el.closest('tr').dataset.i], f = el.dataset.f;
+    if (f === 'shot') { const s = shots.find(x => x.id === el.value); if (s) c.cine = { shot: s.id, where: s.where, seconds: s.seconds }; else delete c.cine; }
+    else if (c.cine) c.cine[f] = f === 'seconds' ? Math.min(30, Math.max(1, +el.value || 3)) : el.value;
+    persist(); renderStudio();
+  });
+}
 
 // ------------------------------------------------------------ sequence editor
 // One timeline per round (drag a clip to move it, drag its edges to trim it), a strip with the order of
@@ -1491,14 +1561,15 @@ async function runHudTest() {
 
 // ============================================================ help
 function renderHelp() {
-  $('#main').innerHTML = `<h1 class="page-title">How it works</h1><div class="card col" style="max-width:780px;line-height:1.6">
+  $('#main').innerHTML = `<div class="about page"><img src="/web/assets/logo.svg" alt=""><div><div class="wordmark">cs-clipper <span>Studio</span></div><div class="muted">Version ${esc(S.meta.version)}</div></div></div><h1 class="page-title">How it works</h1><div class="card col" style="max-width:780px;line-height:1.6">
     <div><b>1. Open a demo.</b> Choose a .dem, .dem.zst or .dem.bz2 file. The app reads every kill and draws a radar from where players walked.</div>
     <div><b>2. Pick kills.</b> On <i>Players</i> choose the player, click the kills you want and press <i>Add to sequence</i>.</div>
     <div><b>3. Shape the video.</b> On <i>Video generator</i> reorder or trim clips, set resolution, FPS and quality, and open <i>Edit sequence settings</i> for HUD, motion blur, color, tint, camera and weapon options.</div>
+    <div><b>3b. Cinematic shots (optional).</b> On <i>Cinematic</i> give a clip a third-person camera shot (hero angle, orbit, crane ...). Not tested in the game yet, so try one short clip first.</div>
     <div><b>4. Render.</b> <i>Add to queue</i>, then <i>Start queue</i>. HLAE starts CS2, records every clip, then FFmpeg builds the video. Do not touch the game window while it records.</div>
     <div class="note">CS2 is started with <b>-insecure</b> while recording. Close it before you queue for matchmaking or FACEIT.</div>
     <div><b>Live HUD.</b> If the live-player HUD does not appear: Settings &gt; <i>Run HUD test</i> records a 4-second clip to check it. If it still fails, open the job card and press <i>Export diagnostics</i>.</div>
-    <div class="muted">Version ${esc(S.meta.version)} \u00b7 everything runs on your computer.</div></div>`;
+    <div class="muted">cs-clipper Studio ${esc(S.meta.version)} \u00b7 everything runs on your computer.</div></div>`;
 }
 
 // ============================================================ boot

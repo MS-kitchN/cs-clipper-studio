@@ -32,6 +32,7 @@ from urllib.parse import parse_qs, urlparse
 
 import quiet  # noqa: F401  (must come first: no flashing console windows on Windows)
 import avatars
+import cinematic
 import paths
 import demo_loader
 import effects
@@ -47,7 +48,7 @@ WEB = paths.RES_DIR / "web"
 STATE_FILE = HERE / "studio_state.json"
 QUEUE_FILE = HERE / "queue.json"
 PORT = 8765
-VERSION = "3.6"
+VERSION = "3.7"
 
 LOCK = threading.RLock()
 
@@ -389,7 +390,7 @@ class Queue:
             z.writestr("info.json", json.dumps(info, indent=2))
             d = Path(j["out_dir"]) if j["out_dir"] else None
             if d and d.exists():
-                for name in ("cs_clipper_run.cfg", "selection.json", "settings.json", "console.log", "mirv_pov_console.txt"):
+                for name in ("cs_clipper_run.cfg", "cinematic_p1.xml", "selection.json", "settings.json", "console.log", "mirv_pov_console.txt"):
                     if (d / name).exists():
                         z.write(d / name, name)
         return buf.getvalue()
@@ -439,8 +440,9 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         path, q = u.path, parse_qs(u.query)
         try:
-            if path == "/":
-                return self._file(WEB / "index.html")
+            if path == "/":                                       # the version goes into the window title and icon address
+                page = (WEB / "index.html").read_text(encoding="utf-8").replace("{{VERSION}}", VERSION)
+                return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
             if path.startswith("/web/"):
                 return self._file(WEB / path[5:], base=WEB)
             if path.startswith("/map_images/"):
@@ -526,6 +528,7 @@ class Handler(BaseHTTPRequestHandler):
             "world_tints": {k: v[0] for k, v in effects.WORLD_TINTS.items()},
             "sky_presets": recorder.SKY_PRESETS,
             "corners": list(input_overlay.CORNERS),
+            "cinematic_shots": cinematic.shot_list(), "cinematic_where": cinematic.WHERE,
             "version": VERSION, "platform": sys.platform,
         }
 
@@ -589,6 +592,11 @@ class Handler(BaseHTTPRequestHandler):
             buf = io.BytesIO()
             out.save(buf, "PNG")
             return buf.getvalue(), "image/png"
+        if path == "/api/cinematic/preview":                     # top-down sketch of a camera shot
+            shot = d.get("shot")
+            if shot not in cinematic.SHOTS:
+                raise ValueError("unknown shot")
+            return cinematic.preview(shot, min(2.5, max(0.4, float(d.get("distance") or 1.0))))
         if path == "/api/preview/inputs":
             im = input_overlay.draw(set(d.get("pressed") or ["W", "A", "M1"]), d.get("inputs") or {}, 1080)
             buf = io.BytesIO()
