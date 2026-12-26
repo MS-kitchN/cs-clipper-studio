@@ -19,7 +19,7 @@
 > **Checklist before FACEIT or ESEA**
 >
 > 1. Close CS2, HLAE and the app completely. Check Task Manager.
-> 2. Delete `cs_clipper_run.cfg` (the app writes it into `game/csgo/cfg` in your CS2 folder), and remove ReShade if you installed it.
+> 2. Look in `game/csgo/cfg` in your CS2 folder: `cs_clipper_run.cfg` and `cs_clipper_cine.cfg` should not be there. Since 3.12 the app keeps them in its own folder and deletes copies left by older versions the next time it records; if you see them, delete them. Also delete `game/csgo/console.log` if it is still there, and remove ReShade if you installed it.
 > 3. In Steam, right-click CS2, open Properties > Installed Files, and click Verify integrity. This repairs modified game files, but it won't delete extra files like ReShade.
 > 4. Restart the PC. FACEIT's anti-cheat driver loads when the PC boots, and [FACEIT's support page](https://support.faceit.com/hc/en-us/articles/9394666828188-What-is-FACEIT-Anti-cheat-and-how-does-it-work) says that to re-enable it and play Counter-Strike on FACEIT, you just restart your PC.
 > 5. Launch CS2 through Steam, not a shortcut.
@@ -33,7 +33,7 @@
 | Windows 10 / 11, 64-bit | Yes | Windows only |
 | **Counter-Strike 2** on Steam | Yes | Steam must be running and logged in |
 | **[HLAE](https://www.advancedfx.org/)** | Yes, **separate download** | Unzip it anywhere (the default `C:\Program Files (x86)\HLAE` works out of the box). Use the **latest version**; the live-player HUD needs 2.194.0 or newer. Its own releases: <https://github.com/advancedfx/advancedfx/releases> |
-| FFmpeg | **No** | Uses the copy that comes inside HLAE. You can point to your own under Settings |
+| FFmpeg | **Maybe** | The app looks for HLAE's copy, one on PATH, or a winget install. If Settings shows a red cross next to FFmpeg, run `winget install Gyan.FFmpeg` (then restart the app) or pick `ffmpeg.exe` yourself under Settings. Without it the video cannot be encoded and the colour preview stays empty |
 | Python | **No** | Built into the app |
 | A GPU that can run CS2 at your target resolution | Yes | 4K recording is demanding; start with 1080p to test |
 | Free disk space | Yes | Raw takes are large. Keep tens of GB free for long 4K jobs |
@@ -70,6 +70,9 @@ Tip: do a short test first with **Settings, Run HUD test**.
 - **Crossfades are safe**: with a crossfade on, every clip is recorded a little longer on both sides, so kills near a clip edge are not lost in the blend
 - **In-game elements** (like the reference tools): change the sky and cloud colours, killfeed colours and look, smoke, grenade-trail and team-marker colours, and reduce the flashbang effect. Every row is off until ticked
 - **X-Ray**: CS2's spectator outline through walls, recolourable per team. (CS2 and HLAE offer no solid-fill or skeleton X-ray, so none is faked)
+- **Who is talking (new in 3.9)**: a small list of the players who are talking, like the one in CS2 (speaker icon + name, T/CT colour strip). The demo stores every voice packet with its speaker and tick, so the list is drawn from that and laid over the finished video. It can follow the voice choice: with *Whose voices you hear* set to your team, only your team's names appear.
+- **Whose voices you hear** (Player voices, in the render preset card): everyone, only the watched player's team, only the enemy team, or only the watched player.
+- **Cinematic tab**: give any clip a third-person camera shot instead of the player's eyes. 21 shots: *Hero low angle*, *POV pull-out* (starts at his eyes), *Reveal pull-back*, *Face close-up*, *Dolly zoom*, *Orbit*, *Full spin*, *Spiral rise*, *Front sweep*, *Fly-by*, *Chase cam*, *Over the shoulder*, *Side track*, *Ground skim*, *Crane up*, *Drone circle*, *Top-down follow*, *Kill cam* (behind the victim, looking at the killer) and three front-follow shots: *Front sway* (low camera in front of him that tilts and sways with his strafes), *Head follow* (tight head-and-shoulders shot from the front at a fixed distance that drops when he crouches) and *Front sway, cut to head* (the two back to back with a hard cut). Pick the shot, where in the clip it happens (first seconds, last seconds, around the first or last kill, or the whole clip) and how long. Each shot can be tweaked (mirror, lens, camera height, tilt, smooth or constant speed, and sway strength for the front-follow shots), and clips with a shot can have their own motion blur. The shots are made from the player's real movement in the demo and played back with HLAE's camera path (`mirv_campath`); afterwards the app goes back to the player's eyes. The source is `cinematic.py` (one small function per shot, easy to add your own).
 - **Player voices**: plays the voice chat if the demo contains it (needs *Record audio*). Choose whose: everyone, your team (the player the clip follows), the enemy team, or only that player
 - **Environment**: falling snow, blizzard, rain, embers or dust motes, plus fog and lightning flashes, with a live preview on map pictures. These are drawn over the finished video by the app itself (they also cover the HUD and do not hide behind walls)
 - **Killfeed colours** by team, or by the watched player against the enemy; **viewmodel** editor with presets, hand and no value limits (the sliders start at a normal range and any number you type is accepted); slider values can be typed in; colour changes show live in the overlay preview; a slim, long mouse shape
@@ -107,6 +110,10 @@ These features are built but I have not been able to check them in a real CS2 + 
 - HUD modes: only the live-player HUD has been tested
 - Background music
 - Depth of field (DOF)
+- Who is talking list (3.9): checked on a real demo with FFmpeg here (names, team filter, position), not yet in a real render on Windows. It only exists for demos that contain voice. Also unconfirmed: that a player's demo slot number is the same number CS2 uses for its voice bitfield (team-only voices depend on it)
+- Cinematic shots (3.7): written from HLAE's documentation and community notes, not run in the game. Things that may need adjusting: whether the camera path file times (the demo's game clock) and angles line up, whether CS2 shows the player's model with `spec_mode 3` while the path is on (the command is editable on the Cinematic tab), whether the HUD hiding and the return to first person work, and the camera can pass through walls. Try one short clip first; the per-shot motion blur (the clip is recorded at its own frame rate with `mirv_streams record fps`), the Kill cam and the 3.10 shots are untested too
+- Recording scripts outside the CS2 folder (3.12): HLAE documents this (`USRLOCALCSGO`, its "moviemaking config parent folder"), but this app's use of it has not been run in the game. If CS2 can't open the script, the app closes it and tries once more with the CS2 cfg folder. If your video suddenly has different graphics settings, turn off *Settings > Keep recording scripts out of the CS2 folder*.
+- Front-follow shots (3.11, modelled on a reference clip): whether the swaying roll looks natural, whether the camera lag feels right, the crouch drop of the head follow (read from the demo's `duck_amount`), and the hard cut (two camera keys a few milliseconds apart; HLAE may smooth the jump a little).
 - New in 3.5 (written from public documentation, not run in the game): the classic AWP / scout scope, the first-person tracers option, the extra recording time after a round-ending kill, and the free input overlay position
 
 ## Known limitations

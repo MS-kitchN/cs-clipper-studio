@@ -224,6 +224,8 @@ def build_clips(kills, rounds, pad_seconds=3.0, max_gap_seconds=12.0, end_tail_s
                 "kills": n,
                 "label": MULTIKILL_NAMES.get(n, "kill") if n > 1 else "kill",
                 "first_tick": run[0]["tick"],
+                "last_tick": run[-1]["tick"],
+                "last_victim": run[-1].get("victim_steamid"),
                 "start_tick": max(run[0]["tick"] - pad, b["live_tick"]),
                 "end_tick": clip_end(run[-1]["tick"], b),
                 "weapons": [k["weapon"] for k in run],

@@ -249,13 +249,15 @@ def needs_post(style: dict) -> bool:
         or grade_filters(style)
         or dof_params(style)[0]
         or (style.get("inputs") or {}).get("on")
+        or (style.get("talking") or {}).get("on")
         or weather.active(style.get("weather"))
     )
 
 
 def build_filter_graph(style: dict, width: int, height: int, fps: int,
                        mask_index: int | None = None, overlay_index: int | None = None,
-                       overlay_xy: str = "0:0", with_blur: bool = True, weather_index: int | None = None):
+                       overlay_xy: str = "0:0", with_blur: bool = True, weather_index: int | None = None,
+                       talk_index: int | None = None, talk_xy: str = "x=0:y=0"):
     """
     Returns (filter_complex, "[vout]") for input 0 = the recording. Returns (None, None) when
     nothing needs filtering. Extra inputs: mask_index (DOF mask image), overlay_index (input overlay).
@@ -286,6 +288,10 @@ def build_filter_graph(style: dict, width: int, height: int, fps: int,
         parts.append(f"[{weather_index}:v]scale={width}:{height}:flags=bicubic,format=rgba[wx]")
         parts.append(f"{cur}[wx]overlay=0:0:format=auto:shortest=1[w]")
         cur = "[w]"
+    if talk_index is not None:                     # "who is talking" list (talking.py), laid over the finished picture
+        parts.append(f"[{talk_index}:v]format=rgba[tk]")
+        parts.append(f"{cur}[tk]overlay={talk_xy}:format=auto:shortest=1[t]")
+        cur = "[t]"
     if overlay_index is not None:
         parts.append(f"{cur}[{overlay_index}:v]overlay={overlay_xy}:format=auto:shortest=1[o]")
         cur = "[o]"

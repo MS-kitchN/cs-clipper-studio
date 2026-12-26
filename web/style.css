@@ -49,8 +49,9 @@ svg.i.sm { width: 14px; height: 14px; }
 .shell.no-lib { grid-template-columns: 64px 1fr; }
 .shell.no-lib .library { display: none; }
 .rail { background: var(--rail); border-right: 1px solid var(--line); display: flex; flex-direction: column; align-items: center; padding: 12px 0; gap: 6px; }
-.logo { width: 36px; height: 36px; border-radius: 11px; background: var(--primary); display: grid; place-items: center; margin-bottom: 12px; box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 35%, transparent); }
-.logo svg { width: 20px; height: 20px; stroke: var(--primary-ink); stroke-width: 2.2; }
+.rail button.logo { width: 40px; height: 40px; padding: 0; border-radius: 12px; background: none; margin-bottom: 12px; box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 30%, transparent); }
+.rail button.logo:hover { background: none; transform: scale(1.06); }
+.logo img { width: 40px; height: 40px; display: block; }
 .rail button { position: relative; width: 44px; height: 44px; border: 0; border-radius: 12px; background: none; color: var(--muted); cursor: pointer; display: grid; place-items: center; }
 .rail button:hover { background: var(--panel2); color: var(--text); }
 .rail button.on { background: var(--accent-soft); color: var(--accent); }
@@ -510,3 +511,36 @@ input.snum:focus { border-color: var(--accent); outline: none; }
 .io-grid .btn i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .7; }
 .io-spots { display: flex; flex-direction: column; gap: 5px; align-items: flex-start; }
 @media (max-width: 800px) { .io { grid-template-columns: 1fr; } .io-left { position: static; } }
+
+/* cinematic tab */
+.cine-note code { background: var(--panel2); padding: 1px 5px; border-radius: 4px; }
+.cine-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; margin-top: 14px; }
+.cine-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 10px 12px 12px; font-size: 12.5px; }
+.cine-card b { display: block; margin: 6px 0 2px; font-size: 13px; }
+.cine-pic { height: 96px; border-radius: 8px; background: color-mix(in srgb, var(--bg) 70%, var(--panel)); border: 1px solid var(--line); display: flex; align-items: center; justify-content: center; }
+.cine-svg { width: 100%; height: 100%; }
+.cine-tbl { width: 100%; margin-top: 8px; }
+.cine-tbl th { text-align: left; font-size: 11px; color: var(--muted); font-weight: 600; padding: 6px 10px; }
+.cine-tbl td { padding: 6px 10px; border-top: 1px solid var(--line); vertical-align: middle; }
+.cine-tbl td.n { width: 28px; color: var(--muted); }
+.cine-tbl select { max-width: 190px; }
+
+/* branding */
+.about { display: flex; align-items: center; gap: 14px; }
+.about img { width: 56px; height: 56px; border-radius: 15px; box-shadow: 0 8px 24px color-mix(in srgb, var(--accent) 30%, transparent); }
+.about.page { margin-bottom: 14px; } .about.page img { width: 44px; height: 44px; border-radius: 12px; }
+.wordmark { font-size: 22px; font-weight: 750; letter-spacing: -.3px; }
+.wordmark span { font-weight: 400; color: var(--muted); }
+.statusbar .brandchip { display: inline-flex; align-items: center; gap: 6px; background: none; border: 0; padding: 0; color: var(--muted); cursor: pointer; font: inherit; }
+.statusbar .brandchip:hover { color: var(--text); }
+.statusbar .brandchip img { width: 16px; height: 16px; border-radius: 4px; }
+.statusbar .brandchip b { color: var(--text); font-weight: 650; }
+
+/* input overlay close-up */
+.io-zoom { margin-top: 14px; }
+.io-zoomview { display: flex; align-items: center; justify-content: center; min-height: 150px; padding: 14px; border-radius: 8px; border: 1px solid var(--line); overflow: hidden; }
+.io-zoomview img { max-width: 100%; max-height: 190px; object-fit: contain; image-rendering: auto; }
+.io-zoomview.dark { background: #0b0d12; }
+.io-zoomview.light { background: #d9dde4; }
+.io-zoomview.map { background: radial-gradient(circle at 40% 35%, #4b5a4d 0%, #28332b 55%, #131814 100%); }
+.io-tabs .btn.on, .io-keys .btn.on, #io-keys .btn.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }

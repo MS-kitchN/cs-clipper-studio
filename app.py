@@ -32,6 +32,7 @@ from urllib.parse import parse_qs, urlparse
 
 import quiet  # noqa: F401  (must come first: no flashing console windows on Windows)
 import avatars
+import cinematic
 import paths
 import demo_loader
 import effects
@@ -40,6 +41,7 @@ import weather
 import radar
 import recorder
 import skins
+import talking
 
 HERE = paths.DATA_DIR
 mimetypes.add_type("image/webp", ".webp")
@@ -47,7 +49,7 @@ WEB = paths.RES_DIR / "web"
 STATE_FILE = HERE / "studio_state.json"
 QUEUE_FILE = HERE / "queue.json"
 PORT = 8765
-VERSION = "3.6"
+VERSION = "3.12"
 
 LOCK = threading.RLock()
 
@@ -389,7 +391,7 @@ class Queue:
             z.writestr("info.json", json.dumps(info, indent=2))
             d = Path(j["out_dir"]) if j["out_dir"] else None
             if d and d.exists():
-                for name in ("cs_clipper_run.cfg", "selection.json", "settings.json", "console.log", "mirv_pov_console.txt"):
+                for name in ("cs_clipper_run.cfg", "cinematic_p1.xml", "selection.json", "settings.json", "console.log", "mirv_pov_console.txt"):
                     if (d / name).exists():
                         z.write(d / name, name)
         return buf.getvalue()
@@ -439,8 +441,9 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         path, q = u.path, parse_qs(u.query)
         try:
-            if path == "/":
-                return self._file(WEB / "index.html")
+            if path == "/":                                       # the version goes into the window title and icon address
+                page = (WEB / "index.html").read_text(encoding="utf-8").replace("{{VERSION}}", VERSION)
+                return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
             if path.startswith("/web/"):
                 return self._file(WEB / path[5:], base=WEB)
             if path.startswith("/map_images/"):
@@ -526,6 +529,8 @@ class Handler(BaseHTTPRequestHandler):
             "world_tints": {k: v[0] for k, v in effects.WORLD_TINTS.items()},
             "sky_presets": recorder.SKY_PRESETS,
             "corners": list(input_overlay.CORNERS),
+            "cinematic_shots": cinematic.shot_list(), "cinematic_where": cinematic.WHERE,
+            "talking_positions": talking.POSITIONS,
             "version": VERSION, "platform": sys.platform,
         }
 
@@ -566,7 +571,10 @@ class Handler(BaseHTTPRequestHandler):
                 clips = [c for c in clips if c["kills"] > 1]
             return {"clips": clips}
         if path == "/api/preview/grade":
-            ff = recorder.find_ffmpeg(recorder.load_config())
+            _cfg = recorder.load_config()
+            if not recorder.ffmpeg_ok(_cfg):
+                raise RuntimeError(recorder.FFMPEG_HELP)
+            ff = recorder.find_ffmpeg(_cfg)
             src = d.get("source") or None
             if src and src.startswith(("/web/assets/maps/", "/map_images/")):      # a bundled / user map picture
                 base, rel = ((paths.RES_DIR / "web" / "assets" / "maps", src.split("/maps/", 1)[1]) if src.startswith("/web/")
@@ -589,13 +597,32 @@ class Handler(BaseHTTPRequestHandler):
             buf = io.BytesIO()
             out.save(buf, "PNG")
             return buf.getvalue(), "image/png"
+        if path == "/api/preview/talking":                       # the "who is talking" list on a dark scene
+            from PIL import Image
+            im, _ = talking.preview(d.get("talking") or {}, 1080)
+            bg = Image.new("RGBA", (max(380, im.width + 40), im.height + 40), (22, 26, 34, 255))
+            bg.alpha_composite(im, (20, 20))
+            buf = io.BytesIO()
+            bg.save(buf, "PNG")
+            return buf.getvalue(), "image/png"
+        if path == "/api/cinematic/preview":                     # top-down sketch of a camera shot
+            shot = d.get("shot")
+            if shot not in cinematic.SHOTS:
+                raise ValueError("unknown shot")
+            return cinematic.preview(shot, min(2.5, max(0.4, float(d.get("distance") or 1.0))))
         if path == "/api/preview/inputs":
-            im = input_overlay.draw(set(d.get("pressed") or ["W", "A", "M1"]), d.get("inputs") or {}, 1080)
+            h = min(4320, max(540, int(d.get("height") or 1080)))               # the close-up asks for a bigger picture
+            im = input_overlay.draw(set(d.get("pressed") if d.get("pressed") is not None else ["W", "A", "M1"]), d.get("inputs") or {}, h)
             buf = io.BytesIO()
             im.save(buf, "PNG")
             return buf.getvalue(), "image/png"
         if path == "/api/queue/add":
             demo = get_demo(d["demo"])
+            for c in d["clips"]:                                  # the last kill inside each clip (Cinematic: "around the last kill", kill cam)
+                ks = sorted((k for k in demo.get("kills", []) if k.get("attacker_steamid") == c.get("steamid") and k.get("round") == c.get("round")
+                             and c["start_tick"] <= k["tick"] <= c["end_tick"]), key=lambda k: k["tick"])
+                if ks:
+                    c["last_tick"], c["last_victim"] = ks[-1]["tick"], ks[-1].get("victim_steamid") or c.get("last_victim")
             sel = {"demo": demo["demo_path"], "map": demo.get("map"), "tickrate": demo.get("tickrate", 64),
                    "clips": d["clips"], "sequence": d.get("sequence") or [c["id"] for c in d["clips"]]}
             if d.get("map_pic"):

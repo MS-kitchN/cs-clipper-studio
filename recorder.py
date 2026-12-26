@@ -20,6 +20,7 @@ Two kinds of settings:
 
 import argparse
 import json
+import os
 import re
 import shlex
 import shutil
@@ -31,9 +32,12 @@ from datetime import datetime
 from pathlib import Path
 
 import quiet  # noqa: F401  (no flashing console windows on Windows)
+import cinematic
+import cs2_folder
 import effects
 import input_overlay
 import skins
+import talking
 import weather
 
 import paths
@@ -42,6 +46,8 @@ HERE = paths.DATA_DIR
 CONFIG_PATH = HERE / "config.json"
 STEAMID64_BASE = 76561197960265728  # steamid64 - this = 32-bit account id
 CFG_NAME = "cs_clipper_run"
+SCRIPT_LOADED = "[cs-clipper] script loaded"      # printed into console.log by the first line of the script
+CINE_CFG = "cs_clipper_cine"       # small cfg that loads the camera path (cinematic.py)
 MIN_HLAE = (2, 194, 0)              # first HLAE with mirv_pov for CS2
 
 OLD_POV_DEFAULTS = ("mirv_pov 0; mirv_pov 1", "mirv_pov 0; mirv_pov {slot}")
@@ -55,6 +61,7 @@ DEFAULT_CONFIG = {
     "output_dir": str(HERE / "recordings"),
     "ffmpeg_path": "",           # empty = HLAE's bundled FFmpeg, or the one on PATH
     "auto_launch": True,         # False = only print the values for HLAE's Custom Loader window
+    "own_cfg_folder": True,      # True = the recording scripts stay in the app's folder (cs2_folder.py), not in game/csgo/cfg
     "extra_launch_args": "",
     "my_name": "",               # your in-game name: selected automatically when a demo opens
     "steam_avatars": True,       # look up players' Steam profile pictures (steamcommunity.com)
@@ -110,6 +117,9 @@ DEFAULT_STYLE = {
     "inputs": input_overlay.default_options(),
     "weather": weather.default_options(),      # screen-space snow / rain / fog / lightning (weather.py)
     "reshade": {"on": False},
+    # cinematic camera shots (cinematic.py): the shot for each clip is stored on the clip itself (clip["cine"])
+    "talking": talking.default_options(),      # "who is talking" list (talking.py)
+    "cinematic": {"hide_hud": True, "distance": 1.0, "view_command": "spec_mode 3", "blur": "video"},
     # skin picker (skins.py): loadouts written into DemoTools2.cfg before CS2 starts.
     # players = {steamid: {"name", "loadout"}}, everyone = loadout for players without their own, presets = {name: loadout}
     "skin": {"on": False, "any_model": True, "players": {}, "everyone": None, "presets": {}},
@@ -358,13 +368,46 @@ def save_config(cfg: dict) -> None:
     CONFIG_PATH.write_text(json.dumps(keep, indent=2))
 
 
+def ffmpeg_candidates(cfg: dict) -> list[Path]:
+    """Places an FFmpeg usually is, in the order they are tried (only the first existing one is used)."""
+    hlae = Path(cfg.get("hlae_path") or ".").parent
+    env = lambda k: Path(os.environ[k]) if os.environ.get(k) else None
+    out = [hlae / "ffmpeg" / "bin" / "ffmpeg.exe", hlae / "ffmpeg" / "ffmpeg.exe", hlae / "ffmpeg.exe",
+           HERE / "ffmpeg.exe", HERE / "ffmpeg" / "bin" / "ffmpeg.exe",
+           Path("C:/ffmpeg/bin/ffmpeg.exe"), Path("C:/Program Files/ffmpeg/bin/ffmpeg.exe"),
+           Path("C:/ProgramData/chocolatey/bin/ffmpeg.exe")]
+    for var, rel in (("LOCALAPPDATA", "Microsoft/WinGet/Links/ffmpeg.exe"), ("USERPROFILE", "scoop/shims/ffmpeg.exe"),
+                     ("USERPROFILE", "ffmpeg/bin/ffmpeg.exe"), ("APPDATA", "FFmpeg/bin/ffmpeg.exe")):
+        if env(var):
+            out.append(env(var) / rel)
+    winget = env("LOCALAPPDATA")                  # winget unpacks Gyan.FFmpeg into a package folder
+    if winget and (winget / "Microsoft/WinGet/Packages").is_dir():
+        out += sorted((winget / "Microsoft/WinGet/Packages").glob("Gyan.FFmpeg*/*/bin/ffmpeg.exe"))
+    return out
+
+
 def find_ffmpeg(cfg: dict) -> str:
+    """The path typed in Settings, else HLAE's own copy, else one on PATH, else the usual install folders."""
     if cfg.get("ffmpeg_path"):
         return cfg["ffmpeg_path"]
-    bundled = Path(cfg["hlae_path"]).parent / "ffmpeg" / "bin" / "ffmpeg.exe"
-    if bundled.exists():
-        return str(bundled)
-    return shutil.which("ffmpeg") or "ffmpeg"
+    on_path = shutil.which("ffmpeg")
+    if on_path:
+        return on_path
+    for c in ffmpeg_candidates(cfg):
+        if c.is_file():
+            return str(c)
+    return "ffmpeg"
+
+
+def ffmpeg_ok(cfg: dict) -> bool:
+    ff = find_ffmpeg(cfg)
+    return bool(shutil.which(ff) or Path(ff).is_file())
+
+
+FFMPEG_HELP = ("FFmpeg was not found, so the finished video cannot be made (and the colour preview cannot be drawn). "
+               "Install it with 'winget install Gyan.FFmpeg' in a Command Prompt, then restart the app. "
+               "Or download a build from https://www.gyan.dev/ffmpeg/builds/ (ffmpeg-release-essentials.zip), unzip it, and in "
+               "Settings put the path of ffmpeg.exe (the one in the bin folder) into the FFmpeg field.")
 
 
 def file_version(path: str):
@@ -394,9 +437,8 @@ def check_setup(cfg: dict) -> dict:
     """What the app shows in Settings: are the paths right, is HLAE new enough."""
     hlae = Path(_fix_hlae_path(cfg["hlae_path"]))
     cs2 = Path(cfg["cs2_path"]) / "game" / "bin" / "win64" / "cs2.exe"
-    ff = find_ffmpeg(cfg)
     ver = file_version(str(hlae))
-    ff_ok = bool(shutil.which(ff) or Path(ff).is_file())
+    ff_ok = ffmpeg_ok(cfg)
     res = {
         "hlae": hlae.is_file(), "cs2": cs2.is_file(), "ffmpeg": ff_ok,
         "hlae_version": ".".join(map(str, ver)) if ver else None,
@@ -462,14 +504,17 @@ def lookup_user_ids(demo: str, clips: list[dict]) -> None:
     lookup, at_tick = {}, {}
     for sid, t, u, tm in zip(df["steamid"], df["tick"], df["user_id"], df["team_num"]):
         lookup[(str(sid), int(t))] = (int(u), int(tm))
-        at_tick.setdefault(int(t), []).append((int(u), int(tm)))
+        at_tick.setdefault(int(t), []).append((int(u), int(tm), str(sid)))
     for c in clips:
         hit = lookup.get((str(c["steamid"]), int(c["start_tick"])))
         c["user_id"] = hit[0] if hit else None
         if hit and hit[1] in (2, 3):
-            others = [(u, tm) for u, tm in at_tick[int(c["start_tick"])] if tm in (2, 3)]
-            c["slots_mine"] = sorted(u for u, tm in others if tm == hit[1])
-            c["slots_enemy"] = sorted(u for u, tm in others if tm != hit[1])
+            others = [(u, tm, s) for u, tm, s in at_tick[int(c["start_tick"])] if tm in (2, 3)]
+            c["slots_mine"] = sorted(u for u, tm, _s in others if tm == hit[1])
+            c["slots_enemy"] = sorted(u for u, tm, _s in others if tm != hit[1])
+            c["steam_mine"] = sorted(s for _u, tm, s in others if tm == hit[1])          # same players by Steam id (the talking list)
+            c["steam_enemy"] = sorted(s for _u, tm, s in others if tm != hit[1])
+            c["teams"] = {s: tm for _u, tm, s in others}
 
 
 def _bits(slots, low: bool) -> int:
@@ -513,6 +558,35 @@ def _fill(template: str, clip: dict, cfg: dict) -> str:
     return "; ".join(p.strip().format(**vals) for p in template.split(";") if p.strip())
 
 
+def apply_shot_blur(run_cfg: dict, clips: list[dict]) -> None:
+    """Cinematic shots can have their own motion blur (Cinematic tab). A clip with a shot is then recorded at its own
+    frame rate (clip["rec_fps"]) and blended down to the video's frame rate when it is encoded."""
+    st = run_cfg["style"]
+    blur = cinematic.settings(st)["blur"]
+    for c in clips:
+        c.pop("rec_fps", None)
+    if blur < 0:
+        return
+    fps = int(run_cfg["fps"])
+    rf = fps * effects.blur_factor({"motion_blur": blur}, fps)
+    for c in clips:
+        if c.get("cine_window"):
+            c["rec_fps"] = rf
+    if any(c.get("rec_fps", run_cfg["record_fps"]) > fps for c in clips) and not run_cfg["post"]:
+        run_cfg["post"] = True                      # the blending happens in the encode step
+        run_cfg["record_args"] = INTERMEDIATE.get(st["encoder"], INTERMEDIATE["x264"])
+
+
+def cine_xml_path(out_dir: Path, pass_no: int) -> Path:
+    return out_dir / f"cinematic_p{pass_no}.xml"
+
+
+def cine_cfg_text(xml_path: Path) -> str:
+    """cs_clipper_cine.cfg: (re)load the camera path of this CS2 session and keep it switched off until a shot starts."""
+    p = str(xml_path).replace("\\", "/")
+    return f'// Generated by cs-clipper - safe to delete.\nmirv_campath clear\nmirv_campath load "{p}"\nmirv_campath enabled 0\n'
+
+
 def build_cfg(sel: dict, cfg: dict, clips: list[dict], out_dir: Path, pass_no: int = 1) -> str:
     tickrate = sel.get("tickrate", 64)
     preroll = int(cfg["preroll_seconds"] * tickrate)
@@ -535,6 +609,7 @@ def build_cfg(sel: dict, cfg: dict, clips: list[dict], out_dir: Path, pass_no: i
     L = []
     add = L.append
     add("// Generated by cs-clipper - safe to delete.")
+    add(f"echo {SCRIPT_LOADED}")                          # script_not_found() looks for this in console.log
     add(f"// {len(clips)} clip(s), HUD style: {cfg['hud_style']}, {cfg['width']}x{cfg['height']} @ {cfg['fps']} fps"
         + (f", CS2 renders {cfg['render_width']}x{cfg['height']} (4:3) and it is stretched to {cfg['width']}x{cfg['height']}"
            if cfg.get('render_width', cfg['width']) != cfg['width'] or cfg.get('style', {}).get('stretch43') else "")
@@ -593,6 +668,12 @@ def build_cfg(sel: dict, cfg: dict, clips: list[dict], out_dir: Path, pass_no: i
         line = "; ".join(elems + xray + ["echo [cs-clipper] elements applied"])
         for t in (2, 12):
             add(f'mirv_cmd addAtTick {t} "{line}"')
+    cine_on = any(c.get("cine_window") for c in clips)
+    cs = cinematic.settings(style)
+    if cine_on:
+        add("// ---- cinematic camera path (HLAE mirv_campath, see cinematic.py) ----")
+        for t in (2, 12):
+            add(f'mirv_cmd addAtTick {t} "exec {CINE_CFG}"')
     prev_end = 0
     for i, c in enumerate(clips):
         jump = max(c["start_tick"] - preroll, 5, prev_end + 4 if prev_end else 5)
@@ -613,7 +694,24 @@ def build_cfg(sel: dict, cfg: dict, clips: list[dict], out_dir: Path, pass_no: i
                 add(f'mirv_cmd addAtTick {setup + retry} "{"; ".join(rel)}"')
         if xray:                                # glow colours refresh when the spectated player changes
             add(f'mirv_cmd addAtTick {setup + 20} "{"; ".join(xray)}"')
+        if any(x.get("rec_fps") for x in clips):          # every clip says which frame rate it is recorded at
+            add(f'mirv_cmd addAtTick {max(1, start - 2)} "mirv_streams record fps {int(c.get("rec_fps") or cfg["record_fps"])}"')
         add(f'mirv_cmd addAtTick {start} "mirv_streams record start"')
+        if c.get("cine_window"):
+            a2 = max(int(c["cine_window"][0]), start)
+            b2 = min(int(c["cine_window"][1]), int(c["end_tick"]))
+            a_on = a2 - 2 if a2 <= start + 1 else a2          # a shot at the very start is set up just before recording begins
+            a_on = max(a_on, setup + 18)
+            add(f'// cinematic shot "{c["cine"]["shot"]}": ticks {a2} to {b2}')
+            add(f'mirv_cmd addAtTick {a_on - 3} "exec {CINE_CFG}"')
+            on = [cs["view_command"], "mirv_campath enabled 1"] + (["cl_drawhud 0"] if cs["hide_hud"] else [])
+            add(f'mirv_cmd addAtTick {a_on} "{"; ".join(on)}"')
+            add(f'mirv_cmd addAtTick {a_on + 4} "echo [cs-clipper] campath status:; mirv_campath enabled"')
+            off = ["mirv_campath enabled 0", spec]
+            if cs["hide_hud"]:
+                off.append(f"cl_drawhud {0 if hs == 'none' else 1}")
+            add(f'mirv_cmd addAtTick {b2} "{"; ".join(off)}"')
+            add(f'mirv_cmd addAtTick {b2 + 6} "{spec}"')
         add(f'mirv_cmd addAtTick {c["end_tick"]} "mirv_streams record end"')
         prev_end = c["end_tick"]
         if i + 1 < len(clips):
@@ -703,12 +801,16 @@ def cs2_process_cmdline() -> str | None:
         return None
 
 
+def close_cs2() -> None:
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/F", "/IM", "cs2.exe"], capture_output=True)
+
+
 def _kill_cs2(log, why: str, safety) -> None:
     log(f"SAFETY STOP: {why} Closing CS2 now.")
     if safety is not None:
         safety["insecure"] = "missing"
-    if sys.platform == "win32":
-        subprocess.run(["taskkill", "/F", "/IM", "cs2.exe"], capture_output=True)
+    close_cs2()
 
 
 def verify_insecure(cfg: dict, started: float, log, safety: dict | None, stop) -> None:
@@ -716,7 +818,6 @@ def verify_insecure(cfg: dict, started: float, log, safety: dict | None, stop) -
     Read CS2's own console log (-condebug) and confirm the game really started with -insecure.
     If it started without it, close CS2 at once. Runs in a background thread while the game records.
     """
-    src = Path(cfg["cs2_path"]) / "game" / "csgo" / "console.log"
     deadline = time.time() + 150
     while time.time() < deadline and not stop.is_set():
         pc = cs2_process_cmdline()                       # 1) what Windows says the process was started with
@@ -728,6 +829,7 @@ def verify_insecure(cfg: dict, started: float, log, safety: dict | None, stop) -
             else:
                 _kill_cs2(log, "cs2.exe is not running with -insecure.", safety)
             return
+        src = console_log_path(cfg)
         try:                                             # 2) CS2's own console log
             if src.is_file() and src.stat().st_mtime >= started - 2:
                 for line in src.read_text(errors="replace").splitlines():
@@ -788,8 +890,9 @@ def start_hlae(cmd: list[str], log):
     """Start HLAE. The only place CS2 gets launched from; refuses anything without -insecure.
     If Windows refuses (some HLAE builds need admin rights), retry elevated."""
     check_launch(cmd)
+    env = {k: v for k, v in os.environ.items() if k.upper() != "USRLOCALCSGO"}      # only our -addEnv decides this
     try:
-        subprocess.Popen(cmd)
+        subprocess.Popen(cmd, env=env)
         return
     except OSError as e:
         log(f"Normal launch failed ({e}). Retrying as administrator - accept the Windows prompt ...")
@@ -889,14 +992,17 @@ def add_music(ffmpeg: str, video: Path, cfg: dict, log):
 
 
 def encode_take(ffmpeg: str, video: Path, audio: Path | None, out: Path, run_cfg: dict,
-                clip: dict | None, button_states: dict | None, work: Path, log, weather_file: Path | None = None):
+                clip: dict | None, button_states: dict | None, work: Path, log, weather_file: Path | None = None,
+                talk_file: Path | None = None):
     """One recorded take -> one finished clip (audio muxed, effects applied)."""
     st = run_cfg["style"]
     W, H, fps = run_cfg["width"], run_cfg["height"], run_cfg["fps"]
+    if clip and clip.get("rec_fps"):                 # a clip with a cinematic shot can have its own motion blur
+        st = {**st, "motion_blur": int(clip["rec_fps"]) if int(clip["rec_fps"]) > fps else 0}
     opts = {**input_overlay.default_options(), **(st.get("inputs") or {})}
     use_inputs = bool(opts["on"] and clip and button_states is not None)
     has_fx = (effects.stretch_on(st) or effects.blur_factor(st, fps) > 1 or effects.grade_filters(st)
-              or effects.dof_params(st)[0] or use_inputs or weather_file)
+              or effects.dof_params(st)[0] or use_inputs or weather_file or talk_file)
     if not has_fx:                                   # nothing to apply: just add the audio
         cmd = [ffmpeg, "-y", "-i", str(video)]
         if audio:
@@ -923,6 +1029,11 @@ def encode_take(ffmpeg: str, video: Path, audio: Path | None, out: Path, run_cfg
         cmd += ["-i", str(weather_file)]
         weather_idx, idx = idx, idx + 1
 
+    talk_idx = None
+    if talk_file:
+        cmd += ["-i", str(talk_file)]
+        talk_idx, idx = idx, idx + 1
+
     ow = oh = 0
     if use_inputs:
         ow, oh = input_overlay.overlay_size(opts, H)
@@ -932,6 +1043,7 @@ def encode_take(ffmpeg: str, video: Path, audio: Path | None, out: Path, run_cfg
     graph, label = effects.build_filter_graph(
         st, W, H, fps, mask_index=mask_idx, overlay_index=overlay_idx,
         overlay_xy=input_overlay.overlay_xy_expr(opts), weather_index=weather_idx,
+        talk_index=talk_idx, talk_xy=talking.xy_expr(st.get("talking")),
     )
     cmd += ["-filter_complex", graph, "-map", label]
     if audio:
@@ -964,6 +1076,40 @@ def encode_take(ffmpeg: str, video: Path, audio: Path | None, out: Path, run_cfg
         raise RuntimeError(f"FFmpeg failed while applying effects to {video.name}:\n{tail}")
 
 
+def read_talk_data(run_cfg: dict, demo: str | None, log) -> dict | None:
+    """Voice timing and names for the "who is talking" list (read once per job), or None when it is off."""
+    st = run_cfg["style"]
+    if not (run_cfg.get("post", True) and (st.get("talking") or {}).get("on") and demo and Path(demo).exists()):
+        return None
+    log("Reading who talks when from the demo ...")
+    try:
+        speech = talking.read_speech(demo, int(run_cfg.get("tickrate", 64)))
+        if not speech:
+            log("The demo has no voice data, so the talking list is left out.")
+            return None
+        return {"speech": speech, "names": talking.read_names(demo)}
+    except Exception as e:
+        log(f"Warning: could not read the voice data ({e}). The talking list is left out.")
+        return None
+
+
+def make_talk_layer(ffmpeg: str, run_cfg: dict, clip: dict | None, video: Path, work: Path, n: int,
+                    data: dict | None, log) -> Path | None:
+    if not data or not clip:
+        return None
+    st = run_cfg["style"]
+    opts = talking.clean(st.get("talking"))
+    show = talking.audible_set(clip, opts, bool(st.get("voices")), st.get("voices_mode", "all"))
+    try:
+        secs = probe_duration(ffmpeg, video)
+        return talking.write_layer(ffmpeg, work / f"talk_{n}.mov", data["speech"], show, data["names"], talking.team_map(clip),
+                                   int(clip.get("rec_start_tick", clip["start_tick"])), secs, opts,
+                                   min(int(run_cfg["height"]), 2160), int(run_cfg.get("tickrate", 64)))
+    except Exception as e:
+        log(f"Warning: talking list skipped for clip {n + 1} ({e})")
+        return None
+
+
 def finalize(out_dir: Path, cfg: dict, log=print, progress=None) -> Path | None:
     """
     Build the finished videos from the takes in `out_dir`.
@@ -979,6 +1125,8 @@ def finalize(out_dir: Path, cfg: dict, log=print, progress=None) -> Path | None:
     elif "style" not in run_cfg:
         run_cfg = make_run(cfg, None)
     ffmpeg = find_ffmpeg(run_cfg)
+    if not ffmpeg_ok(run_cfg):
+        raise RuntimeError(FFMPEG_HELP + f" Your recording is safe: when FFmpeg works, press Encode again on this folder: {out_dir}")
     say = progress or (lambda f, t: None)
 
     takes = sorted(p for p in out_dir.glob("take*") if p.is_dir())
@@ -1031,6 +1179,7 @@ def finalize(out_dir: Path, cfg: dict, log=print, progress=None) -> Path | None:
             log(f"Drawing the weather layer ({lw}x{lh}, {longest:.0f}s) ...")
             weather.write_layer(ffmpeg, weather_file, st["weather"], lw, lh, min(60, int(run_cfg["fps"])), longest + 1)
 
+    talk_data = read_talk_data(run_cfg, demo, log)
     final_dir = out_dir / "clips"
     final_dir.mkdir(exist_ok=True)
     by_id: dict[str, Path] = {}
@@ -1045,7 +1194,8 @@ def finalize(out_dir: Path, cfg: dict, log=print, progress=None) -> Path | None:
         label = re.sub(r"[^a-z0-9]+", "-", names.get(cid, "").lower()).strip("-")
         out = final_dir / f"clip_{i + 1:02d}{'_' + label if label else ''}.mp4"
         say(0.05 + 0.8 * i / len(takes), f"Encoding clip {i + 1} of {len(takes)}")
-        encode_take(ffmpeg, video, audio, out, run_cfg, clip_meta.get(cid), button_states, work, log, weather_file)
+        talk_file = make_talk_layer(ffmpeg, run_cfg, clip_meta.get(cid), video, work, i, talk_data, log)
+        encode_take(ffmpeg, video, audio, out, run_cfg, clip_meta.get(cid), button_states, work, log, weather_file, talk_file)
         by_id[cid] = out
         produced.append(out)
         log(f"  {out.name}")
@@ -1080,19 +1230,48 @@ def finalize(out_dir: Path, cfg: dict, log=print, progress=None) -> Path | None:
 
 # ------------------------------------------------------------ console log
 
+def console_log_path(cfg: dict) -> Path:
+    """Where CS2 writes console.log (-condebug): the game folder, or the app's own folder if it is there and newer."""
+    spots = [Path(cfg["cs2_path"]) / "game" / "csgo" / "console.log", cs2_folder.FOLDER / "console.log"]
+    there = [p for p in spots if p.is_file()]
+    return max(there, key=lambda p: p.stat().st_mtime) if there else spots[0]
+
+
+def remove_console_log(cfg: dict) -> None:
+    try:
+        console_log_path(cfg).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def script_not_found(cfg: dict) -> bool:
+    """True if CS2 says it could not open the recording script (it would then sit in the main menu for ever)."""
+    try:
+        text = console_log_path(cfg).read_text(errors="replace")
+    except OSError:
+        return False
+    return SCRIPT_LOADED not in text and any(
+        CFG_NAME in line and ("couldn't exec" in line.lower() or "unable to read" in line.lower()) for line in text.splitlines())
+
+
 def read_console_log(cfg: dict, out_dir: Path, log) -> str:
     """Copy CS2's console.log (written because of -condebug) next to the job and report what mirv_pov printed."""
-    src = Path(cfg["cs2_path"]) / "game" / "csgo" / "console.log"
+    src = console_log_path(cfg)
     if not src.is_file():
         return ""
     text = src.read_text(errors="replace")
-    (out_dir / "console.log").write_text(text[-400_000:], encoding="utf-8")
+    (out_dir / "console.log").write_text(
+        text if len(text) <= 400_000 else text[:100_000] + "\n... (cut) ...\n" + text[-300_000:], encoding="utf-8")
     lines = text.splitlines()
     hits = []
     for n, line in enumerate(lines):
         low = line.lower()
         if "[cs-clipper] mirv_pov" in low:
             hits += [l for l in lines[n + 1:n + 6] if "current value" in l.lower() or "mirv_pov" in l.lower()]
+        elif "[cs-clipper] campath" in low:
+            hits += [l for l in lines[n + 1:n + 4] if "mirv_campath" in l.lower() or "enabled" in l.lower()]
+        elif "mirv_campath" in low and "echo" not in low and "[cs-clipper]" not in low and ("error" in low or "unknown" in low or "could not" in low or "fail" in low):
+            hits.append(line)
         elif "unknown command" in low and ("mirv_pov" in low or "mirv_sky" in low):
             hits.append(line)
         elif "unknown command" in low and any(w in low for w in ("mirv_colors", "mirv_deathmsg", "mirv_glow", "mirv_noflash", "spec_show_xray")):
@@ -1150,7 +1329,15 @@ def plan_job(sel: dict, cfg: dict, style: dict | None, log=print) -> dict:
             w = voice_masks(g, sty["voices_mode"])[2]
             if w and w not in warnings:
                 warnings.append(w)
-    passes = [{"no": i + 1, "clips": g, "cfg_text": build_cfg(sel, run_cfg, g, out_dir, i + 1)}
+    xmls = []
+    for g in groups.values():                       # camera paths first: they decide which clips get their own motion blur
+        xml = None
+        if any(c.get("cine") for c in g) and Path(sel["demo"]).exists():
+            xml, cine_warn = cinematic.prepare(sel["demo"], g, sty, tickrate)
+            warnings += [w for w in cine_warn if w not in warnings]
+        xmls.append(xml)
+    apply_shot_blur(run_cfg, [c for g in groups.values() for c in g])
+    passes = [{"no": i + 1, "clips": g, "campath_xml": xmls[i], "cfg_text": build_cfg(sel, run_cfg, g, out_dir, i + 1)}
               for i, g in enumerate(groups.values())]
     clips = [c for ps in passes for c in ps["clips"]]          # recording order
     cfg_text = ("\n// ================= next CS2 session =================\n\n").join(
@@ -1189,23 +1376,41 @@ def execute_job(plan: dict, log=print, should_stop=None, progress=None, safety: 
         log(f"Warning: HLAE {'.'.join(map(str, ver))} is older than {'.'.join(map(str, MIN_HLAE))}: it has no mirv_pov, "
             "so the live HUD will not appear. Update HLAE or pick another HUD style.")
 
+    if not ffmpeg_ok(run_cfg):                # find out now, not after a 10 minute recording
+        raise RuntimeError(FFMPEG_HELP)
     out_dir.mkdir(parents=True, exist_ok=True)
-    cfg_dir = Path(run_cfg["cs2_path"]) / "game" / "csgo" / "cfg"
-    cfg_dir.mkdir(parents=True, exist_ok=True)
+    own = bool(run_cfg.get("own_cfg_folder", True))
+    stuck = cs2_folder.remove_scripts(run_cfg["cs2_path"])       # left by older versions; CS2 could pick them instead of the new ones
+    if own and stuck:
+        log(f"Warning: could not delete {', '.join(stuck)} from the CS2 cfg folder, so that folder is used for this recording.")
+        own = False
     passes = plan.get("passes") or [{"no": 1, "clips": plan["clips"], "cfg_text": cfg_text}]
-    (cfg_dir / f"{CFG_NAME}.cfg").write_text(passes[0]["cfg_text"])
+
+    def write_scripts(ps, own):
+        """The script (and camera path) of one CS2 session, into the app's folder or the game's cfg folder."""
+        folder = cs2_folder.prepare(run_cfg["cs2_path"], log) if own else cs2_folder.cfg_dir(run_cfg["cs2_path"], False)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{CFG_NAME}.cfg").write_text(ps["cfg_text"])
+        if ps.get("campath_xml"):
+            xml_path = cine_xml_path(out_dir, ps["no"])
+            xml_path.write_text(ps["campath_xml"], encoding="utf-8")
+            (folder / f"{CINE_CFG}.cfg").write_text(cine_cfg_text(xml_path))
+            log(f"Camera path for the cinematic shots: {xml_path}")
+        log(f"Wrote {folder / (CFG_NAME + '.cfg')}" + (" (nothing is written to the CS2 cfg folder)" if own else ""))
+
     (out_dir / f"{CFG_NAME}.cfg").write_text(cfg_text)
     (out_dir / "selection.json").write_text(json.dumps(meta, indent=2))
     (out_dir / "settings.json").write_text(json.dumps(run_cfg, indent=2))
-    log(f"Wrote {cfg_dir / (CFG_NAME + '.cfg')}")
     try:                                    # skin picker: DemoTools2 reads its cfg when CS2 loads the DLL, so it is written first
         skins.apply_for_job(run_cfg, run_cfg["style"], meta.get("players") or [], log)
     except Exception as e:
         log(f"Warning: could not write the skin loadout ({e}). The recording continues without it.")
 
     if not run_cfg["auto_launch"]:
+        write_scripts(passes[0], own)
         log("auto-launch is off. In HLAE: Tools > Developer > Custom Loader, enter:")
-        log(f"  HookDLL     : {hook}\n  ProgramPath : {cs2_exe}\n  CommandLine : {cmdline}")
+        log(f"  HookDLL     : {hook}\n  ProgramPath : {cs2_exe}\n  CommandLine : {cmdline}\n"
+            f"  Environment : {cs2_folder.env_args(own)[1]}")
         log(f"When CS2 closes, use Finalize on this folder:\n  {out_dir}")
         return out_dir
 
@@ -1219,36 +1424,56 @@ def execute_job(plan: dict, log=print, should_stop=None, progress=None, safety: 
     if run_cfg["style"].get("reshade", {}).get("on"):
         restore = reshade_apply(run_cfg, log)
     try:
-        cmd = [str(run_cfg["hlae_path"]), "-customLoader", "-noGui", "-autoStart",
-               "-hookDllPath", str(hook), "-programPath", str(cs2_exe), "-cmdLine", cmdline]
+        def session(ps, own, base):
+            """One CS2 start. Returns "done", "stopped", or "no script" (CS2 could not open the script)."""
+            write_scripts(ps, own)
+            remove_console_log(run_cfg)
+            say(0.07, "Launching CS2")
+            log("Launching HLAE ...")
+            started = time.time()
+            start_hlae([str(run_cfg["hlae_path"]), "-customLoader", "-noGui", "-autoStart", *cs2_folder.env_args(own),
+                        "-hookDllPath", str(hook), "-programPath", str(cs2_exe), "-cmdLine", cmdline], log)
+            stop_ev, missing = threading.Event(), []
+            threading.Thread(target=verify_insecure, args=(run_cfg, started, log, safety, stop_ev), daemon=True).start()
+
+            def poll():
+                n = len([p for p in out_dir.rglob("take*") if p.is_dir()])
+                say(0.1 + 0.7 * min(n, total) / total, f"Recording clip {min(n, total)} of {total}")
+                if own and not missing and n <= base and script_not_found(run_cfg):
+                    missing.append(True)
+                    close_cs2()
+
+            finished = wait_for_cs2(log, should_stop, on_poll=poll)
+            stop_ev.set()
+            read_console_log(run_cfg, out_dir, log)
+            copy = out_dir / "console.log"
+            if own and copy.is_file() and SCRIPT_LOADED in copy.read_text(encoding="utf-8", errors="replace"):
+                log("CS2 read the recording script from the app's own folder.")
+            if finished:
+                remove_console_log(run_cfg)              # it is copied to the job folder, so leave nothing behind
+            return "no script" if missing else "done" if finished else "stopped"
+
         total = len(plan["clips"])
         done_before = 0
         finished = True
         for ps in passes:
             if len(passes) > 1:
                 log(f"CS2 session {ps['no']} of {len(passes)} ({ps['clips'][0]['player']})")
-            (cfg_dir / f"{CFG_NAME}.cfg").write_text(ps["cfg_text"])
-            say(0.07, "Launching CS2")
-            log("Launching HLAE ...")
-            started = time.time()
-            start_hlae(cmd, log)
-            stop_ev = threading.Event()
-            threading.Thread(target=verify_insecure, args=(run_cfg, started, log, safety, stop_ev), daemon=True).start()
-
-            def poll(ps=ps, base=done_before):
-                n = len([p for p in out_dir.rglob("take*") if p.is_dir()])
-                n = max(0, n)
-                say(0.1 + 0.7 * min(n, total) / total, f"Recording clip {min(n, total)} of {total}")
-
-            finished = wait_for_cs2(log, should_stop, on_poll=poll)
-            stop_ev.set()
-            read_console_log(run_cfg, out_dir, log)
+            result = session(ps, own, done_before)
+            if result == "no script":
+                log("CS2 could not read the script from the app's own folder. Trying again with the CS2 cfg folder "
+                    "(the files are deleted afterwards). Please report this: it means HLAE or CS2 changed.")
+                own = False
+                result = session(ps, own, done_before)
+            finished = result == "done"
             if not finished:
                 break
             done_before += len(ps["clips"])
     finally:
         if restore:
             restore()
+        if finished:
+            cs2_folder.remove_scripts(run_cfg["cs2_path"])
     if finished:
         log("Encoding with FFmpeg ...")
         finalize(out_dir, run_cfg, log, say)
@@ -1279,6 +1504,10 @@ def run_job(sel: dict, cfg: dict, style: dict | None = None, log=print, dry_run=
         dry = HERE / "dry_run"
         dry.mkdir(exist_ok=True)
         (dry / f"{CFG_NAME}.cfg").write_text(plan["cfg_text"])
+        for ps in plan.get("passes", []):
+            if ps.get("campath_xml"):
+                (dry / f"cinematic_p{ps['no']}.xml").write_text(ps["campath_xml"], encoding="utf-8")
+                (dry / f"{CINE_CFG}.cfg").write_text(cine_cfg_text(dry / f"cinematic_p{ps['no']}.xml"))
         log(f"[dry run] wrote {dry / (CFG_NAME + '.cfg')}")
         log(plan["cfg_text"])
         log("HLAE custom loader settings:")
