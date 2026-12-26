@@ -1169,6 +1169,7 @@ const IO_SPOTS = [['Under crosshair', 50, 62], ['Above HUD, left', 0, 82], ['Abo
 const IO_CORNERS = { 'top-left': [0, 0], 'top-right': [100, 0], 'bottom-left': [0, 100], 'bottom-right': [100, 100] };
 const IO_MARGIN = 0.028;                      // same gap to the video edge as input_overlay.MARGIN
 
+const IO_KEYSETS = [['Idle', []], ['W', ['W']], ['W + A', ['W', 'A']], ['W + D + click', ['W', 'D', 'M1']], ['Jump + crouch', ['SPACE', 'CTRL', 'W']], ['Scope + shift', ['M2', 'SHIFT', 'S']], ['All', ['W', 'A', 'S', 'D', 'SPACE', 'CTRL', 'SHIFT', 'M1', 'M2']]];
 function inputsDialog() {
   const io = S.style.inputs;
   if (io.pos_x == null || io.pos_y == null) [io.pos_x, io.pos_y] = IO_CORNERS[io.corner] || IO_CORNERS['bottom-left'];
@@ -1190,6 +1191,10 @@ function inputsDialog() {
           <i class="io-snap v" id="io-sv"></i><i class="io-snap h" id="io-sh"></i><img id="io-img" alt="overlay" draggable="false"></div>
         <div class="muted io-info" id="io-info"></div>
         <label class="check" style="margin-top:12px"><input type="checkbox" data-k="style.inputs.on"> Show the overlay in the video</label>
+        <div class="io-zoom"><div class="seq-h" style="margin:0 0 6px"><b>Close-up</b><span class="muted">drawn at 4K and shown larger</span><span class="grow"></span>
+          <div class="io-tabs" id="io-bg"><button class="btn sm" data-bg="dark">Dark</button><button class="btn sm" data-bg="light">Light</button><button class="btn sm" data-bg="map">Scene</button></div></div>
+          <div class="io-zoomview dark" id="io-zoom"><img id="io-zimg" alt="close-up of the overlay"></div>
+          <div class="row wrap" style="gap:6px;margin-top:8px" id="io-keys"><span class="muted">Keys pressed</span>${IO_KEYSETS.map(([n]) => `<button class="btn sm" data-keys="${n}">${n}</button>`).join('')}</div></div>
         <div class="muted" style="margin-top:10px;font-size:11px">Drag the overlay anywhere (it snaps to the edges and the middle, hold Alt to move freely). The key presses come from the demo itself, tick by tick. The overlay is added after the 4:3 stretch, so keys stay square either way. The HUD sketch is only a rough guide.</div>
       </div>
       <div class="io-right">
@@ -1260,10 +1265,21 @@ function inputsDialog() {
       };
       const end = () => { if (!drag) return; drag = null; img.classList.remove('drag'); $('#io-sv', body).style.display = $('#io-sh', body).style.display = 'none'; persist(); };
       img.onpointerup = end; img.onpointercancel = end;
+      $$('#io-bg [data-bg]', body).forEach(b => b.onclick = () => { S.ioBg = b.dataset.bg; showBg(); });
+      const showBg = () => { const z = $('#io-zoom', body); z.className = 'io-zoomview ' + (S.ioBg || 'dark'); $$('#io-bg [data-bg]', body).forEach(b => b.classList.toggle('on', b.dataset.bg === (S.ioBg || 'dark'))); };
+      $$('#io-keys [data-keys]', body).forEach(b => b.onclick = () => { S.ioKeys = b.dataset.keys; showKeys(); refresh(); });
+      const showKeys = () => $$('#io-keys [data-keys]', body).forEach(b => b.classList.toggle('on', b.dataset.keys === (S.ioKeys || 'W + A')));
+      showBg(); showKeys();
       place(); prev();
     },
   });
-  async function prev() { try { const b = await api('/api/preview/inputs', { inputs: S.style.inputs }); setBlobSrc($('#io-img', root), b); } catch { /* optional */ } }
+  async function prev() {
+    const keys = (IO_KEYSETS.find(k => k[0] === (S.ioKeys || 'W + A')) || IO_KEYSETS[2])[1];
+    try {
+      setBlobSrc($('#io-img', root), await api('/api/preview/inputs', { inputs: S.style.inputs, pressed: keys }));
+      setBlobSrc($('#io-zimg', root), await api('/api/preview/inputs', { inputs: S.style.inputs, pressed: keys, height: 2160 }));
+    } catch { /* optional */ }
+  }
 }
 
 const skyName = sk => {
@@ -1517,7 +1533,7 @@ function renderSettings() {
     <div class="card col"><h3>Programs</h3>
       ${pathField('HLAE.exe (or its folder)', 'hlae_path', 'file', [['HLAE', 'HLAE.exe']])}<div class="muted" id="hlae-ver" style="margin-top:-4px">${hlaeNote()}</div>
       ${pathField('Counter-Strike 2 folder', 'cs2_path', 'folder', [], 'The folder that contains <span class="mono">game</span>, e.g. ...\\steamapps\\common\\Counter-Strike Global Offensive')}
-      ${pathField('FFmpeg (optional)', 'ffmpeg_path', 'file', [['ffmpeg', 'ffmpeg.exe']], 'Leave empty to use the one that comes with HLAE.')}
+      ${pathField('FFmpeg', 'ffmpeg_path', 'file', [['ffmpeg', 'ffmpeg.exe']], 'Needed to make the finished video and the colour preview. Leave empty to find it automatically (HLAE\'s copy, PATH, winget). If there is a red cross, install it with <span class="mono">winget install Gyan.FFmpeg</span> or choose ffmpeg.exe here.')}
       <label class="field">Recordings folder<div class="pathfield"><input type="text" data-k="cfg.output_dir"><button class="btn" data-browse="output_dir" data-kind="folder" data-types="[]">Browse</button></div></label>
       <label class="field">Your in-game name<input type="text" data-k="cfg.my_name" placeholder="selected automatically when a demo opens"></label>
       <label class="check"><input type="checkbox" data-k="cfg.auto_launch"> Start HLAE and CS2 automatically</label>

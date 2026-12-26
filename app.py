@@ -48,7 +48,7 @@ WEB = paths.RES_DIR / "web"
 STATE_FILE = HERE / "studio_state.json"
 QUEUE_FILE = HERE / "queue.json"
 PORT = 8765
-VERSION = "3.7"
+VERSION = "3.8"
 
 LOCK = threading.RLock()
 
@@ -569,7 +569,10 @@ class Handler(BaseHTTPRequestHandler):
                 clips = [c for c in clips if c["kills"] > 1]
             return {"clips": clips}
         if path == "/api/preview/grade":
-            ff = recorder.find_ffmpeg(recorder.load_config())
+            _cfg = recorder.load_config()
+            if not recorder.ffmpeg_ok(_cfg):
+                raise RuntimeError(recorder.FFMPEG_HELP)
+            ff = recorder.find_ffmpeg(_cfg)
             src = d.get("source") or None
             if src and src.startswith(("/web/assets/maps/", "/map_images/")):      # a bundled / user map picture
                 base, rel = ((paths.RES_DIR / "web" / "assets" / "maps", src.split("/maps/", 1)[1]) if src.startswith("/web/")
@@ -598,7 +601,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("unknown shot")
             return cinematic.preview(shot, min(2.5, max(0.4, float(d.get("distance") or 1.0))))
         if path == "/api/preview/inputs":
-            im = input_overlay.draw(set(d.get("pressed") or ["W", "A", "M1"]), d.get("inputs") or {}, 1080)
+            h = min(4320, max(540, int(d.get("height") or 1080)))               # the close-up asks for a bigger picture
+            im = input_overlay.draw(set(d.get("pressed") if d.get("pressed") is not None else ["W", "A", "M1"]), d.get("inputs") or {}, h)
             buf = io.BytesIO()
             im.save(buf, "PNG")
             return buf.getvalue(), "image/png"

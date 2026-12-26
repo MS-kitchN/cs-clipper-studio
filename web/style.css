@@ -535,3 +535,12 @@ input.snum:focus { border-color: var(--accent); outline: none; }
 .statusbar .brandchip:hover { color: var(--text); }
 .statusbar .brandchip img { width: 16px; height: 16px; border-radius: 4px; }
 .statusbar .brandchip b { color: var(--text); font-weight: 650; }
+
+/* input overlay close-up */
+.io-zoom { margin-top: 14px; }
+.io-zoomview { display: flex; align-items: center; justify-content: center; min-height: 150px; padding: 14px; border-radius: 8px; border: 1px solid var(--line); overflow: hidden; }
+.io-zoomview img { max-width: 100%; max-height: 190px; object-fit: contain; image-rendering: auto; }
+.io-zoomview.dark { background: #0b0d12; }
+.io-zoomview.light { background: #d9dde4; }
+.io-zoomview.map { background: radial-gradient(circle at 40% 35%, #4b5a4d 0%, #28332b 55%, #131814 100%); }
+.io-tabs .btn.on, .io-keys .btn.on, #io-keys .btn.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }

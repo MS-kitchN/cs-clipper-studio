@@ -28,6 +28,7 @@ jobs:
           python tests/test_skins.py
           python tests/test_clips.py
           python tests/test_cinematic.py
+          python tests/test_ffmpeg.py
       - name: Build and self-test
         run: python tools/build_exe.py
       - name: Zip

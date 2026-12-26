@@ -20,6 +20,7 @@ Two kinds of settings:
 
 import argparse
 import json
+import os
 import re
 import shlex
 import shutil
@@ -362,13 +363,46 @@ def save_config(cfg: dict) -> None:
     CONFIG_PATH.write_text(json.dumps(keep, indent=2))
 
 
+def ffmpeg_candidates(cfg: dict) -> list[Path]:
+    """Places an FFmpeg usually is, in the order they are tried (only the first existing one is used)."""
+    hlae = Path(cfg.get("hlae_path") or ".").parent
+    env = lambda k: Path(os.environ[k]) if os.environ.get(k) else None
+    out = [hlae / "ffmpeg" / "bin" / "ffmpeg.exe", hlae / "ffmpeg" / "ffmpeg.exe", hlae / "ffmpeg.exe",
+           HERE / "ffmpeg.exe", HERE / "ffmpeg" / "bin" / "ffmpeg.exe",
+           Path("C:/ffmpeg/bin/ffmpeg.exe"), Path("C:/Program Files/ffmpeg/bin/ffmpeg.exe"),
+           Path("C:/ProgramData/chocolatey/bin/ffmpeg.exe")]
+    for var, rel in (("LOCALAPPDATA", "Microsoft/WinGet/Links/ffmpeg.exe"), ("USERPROFILE", "scoop/shims/ffmpeg.exe"),
+                     ("USERPROFILE", "ffmpeg/bin/ffmpeg.exe"), ("APPDATA", "FFmpeg/bin/ffmpeg.exe")):
+        if env(var):
+            out.append(env(var) / rel)
+    winget = env("LOCALAPPDATA")                  # winget unpacks Gyan.FFmpeg into a package folder
+    if winget and (winget / "Microsoft/WinGet/Packages").is_dir():
+        out += sorted((winget / "Microsoft/WinGet/Packages").glob("Gyan.FFmpeg*/*/bin/ffmpeg.exe"))
+    return out
+
+
 def find_ffmpeg(cfg: dict) -> str:
+    """The path typed in Settings, else HLAE's own copy, else one on PATH, else the usual install folders."""
     if cfg.get("ffmpeg_path"):
         return cfg["ffmpeg_path"]
-    bundled = Path(cfg["hlae_path"]).parent / "ffmpeg" / "bin" / "ffmpeg.exe"
-    if bundled.exists():
-        return str(bundled)
-    return shutil.which("ffmpeg") or "ffmpeg"
+    on_path = shutil.which("ffmpeg")
+    if on_path:
+        return on_path
+    for c in ffmpeg_candidates(cfg):
+        if c.is_file():
+            return str(c)
+    return "ffmpeg"
+
+
+def ffmpeg_ok(cfg: dict) -> bool:
+    ff = find_ffmpeg(cfg)
+    return bool(shutil.which(ff) or Path(ff).is_file())
+
+
+FFMPEG_HELP = ("FFmpeg was not found, so the finished video cannot be made (and the colour preview cannot be drawn). "
+               "Install it with 'winget install Gyan.FFmpeg' in a Command Prompt, then restart the app. "
+               "Or download a build from https://www.gyan.dev/ffmpeg/builds/ (ffmpeg-release-essentials.zip), unzip it, and in "
+               "Settings put the path of ffmpeg.exe (the one in the bin folder) into the FFmpeg field.")
 
 
 def file_version(path: str):
@@ -398,9 +432,8 @@ def check_setup(cfg: dict) -> dict:
     """What the app shows in Settings: are the paths right, is HLAE new enough."""
     hlae = Path(_fix_hlae_path(cfg["hlae_path"]))
     cs2 = Path(cfg["cs2_path"]) / "game" / "bin" / "win64" / "cs2.exe"
-    ff = find_ffmpeg(cfg)
     ver = file_version(str(hlae))
-    ff_ok = bool(shutil.which(ff) or Path(ff).is_file())
+    ff_ok = ffmpeg_ok(cfg)
     res = {
         "hlae": hlae.is_file(), "cs2": cs2.is_file(), "ffmpeg": ff_ok,
         "hlae_version": ".".join(map(str, ver)) if ver else None,
@@ -1014,6 +1047,8 @@ def finalize(out_dir: Path, cfg: dict, log=print, progress=None) -> Path | None:
     elif "style" not in run_cfg:
         run_cfg = make_run(cfg, None)
     ffmpeg = find_ffmpeg(run_cfg)
+    if not ffmpeg_ok(run_cfg):
+        raise RuntimeError(FFMPEG_HELP + f" Your recording is safe: when FFmpeg works, press Encode again on this folder: {out_dir}")
     say = progress or (lambda f, t: None)
 
     takes = sorted(p for p in out_dir.glob("take*") if p.is_dir())
@@ -1234,6 +1269,8 @@ def execute_job(plan: dict, log=print, should_stop=None, progress=None, safety: 
         log(f"Warning: HLAE {'.'.join(map(str, ver))} is older than {'.'.join(map(str, MIN_HLAE))}: it has no mirv_pov, "
             "so the live HUD will not appear. Update HLAE or pick another HUD style.")
 
+    if not ffmpeg_ok(run_cfg):                # find out now, not after a 10 minute recording
+        raise RuntimeError(FFMPEG_HELP)
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg_dir = Path(run_cfg["cs2_path"]) / "game" / "csgo" / "cfg"
     cfg_dir.mkdir(parents=True, exist_ok=True)

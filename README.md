@@ -33,7 +33,7 @@
 | Windows 10 / 11, 64-bit | Yes | Windows only |
 | **Counter-Strike 2** on Steam | Yes | Steam must be running and logged in |
 | **[HLAE](https://www.advancedfx.org/)** | Yes, **separate download** | Unzip it anywhere (the default `C:\Program Files (x86)\HLAE` works out of the box). Use the **latest version**; the live-player HUD needs 2.194.0 or newer. Its own releases: <https://github.com/advancedfx/advancedfx/releases> |
-| FFmpeg | **No** | Uses the copy that comes inside HLAE. You can point to your own under Settings |
+| FFmpeg | **Maybe** | The app looks for HLAE's copy, one on PATH, or a winget install. If Settings shows a red cross next to FFmpeg, run `winget install Gyan.FFmpeg` (then restart the app) or pick `ffmpeg.exe` yourself under Settings. Without it the video cannot be encoded and the colour preview stays empty |
 | Python | **No** | Built into the app |
 | A GPU that can run CS2 at your target resolution | Yes | 4K recording is demanding; start with 1080p to test |
 | Free disk space | Yes | Raw takes are large. Keep tens of GB free for long 4K jobs |
