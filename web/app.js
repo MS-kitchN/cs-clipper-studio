@@ -286,6 +286,7 @@ async function selectDemo(id) {
   S.player = proj?.player && S.demo.players.some(p => p.steamid === proj.player) ? proj.player
     : (S.demo.players.find(p => me && p.name.toLowerCase() === me) || S.demo.players[0])?.steamid;
   S.clips = proj?.clips || [];
+  SEQ.undo = []; SEQ.redo = []; SEQ.round = null; SEQ.note = null;
   S.sel = new Set(); S.clipSel = null; S.hover = null; S.screen = 'studio';
   S.radarImgs = {}; computeSides();
   for (const L of S.demo.radar?.levels || []) { const im = new Image(); im.onload = () => { S.radarImgs[L.name] = im; drawRadar(); }; im.src = L.url; }
@@ -438,12 +439,14 @@ async function suggest(opts) {
   const r = await api('/api/suggest', { demo: S.demo.id, steamid: S.player, pad: S.pad ?? 3, gap: S.gap ?? 12, ...opts });
   return r.clips.map(c => ({ ...c, id: cid() }));
 }
-function appendClips(list) {
+function appendClips(list, prior) {
+  const before = prior ?? JSON.stringify(S.clips);
   let added = 0;
   for (const c of list) {
     if (S.clips.some(x => x.steamid === c.steamid && x.round === c.round && x.first_tick === c.first_tick)) continue;
     S.clips.push(c); added++;
   }
+  if (added || before !== JSON.stringify(S.clips)) { SEQ.undo.push({ s: before, d: `Added ${added} clip${added > 1 ? 's' : ''}` }); SEQ.redo = []; }
   persist(); return added;
 }
 async function addSelectedToSequence() {
@@ -469,13 +472,12 @@ function renderGenerator() {
   const st = S.style, body = $('#tabbody');
   const mb = BLUR_OPTS.find(o => o[0] === st.motion_blur)?.[1] || 'Off';
   const gname = S.meta.grade_presets[st.grade.preset] || 'None', wname_ = S.meta.world_tints[st.grade.world] || 'Off';
-  const total = S.clips.reduce((a, c) => a + (c.end_tick - c.start_tick) / TICK, 0);
   body.innerHTML = `
     <div class="toolbar">
       <button class="btn primary" id="g-create">${I('plus')} Create sequences</button>
       <button class="btn" id="g-edit">${I('sliders')} Edit sequence settings</button>
       <span class="right"></span>
-      <span class="muted">${S.clips.length} sequence${S.clips.length === 1 ? '' : 's'} \u00b7 about ${mmss(total)}</span>
+      <span class="muted" id="seq-count">${S.clips.length} sequence${S.clips.length === 1 ? '' : 's'} \u00b7 about ${mmss(seqTotal())}</span>
       <button class="btn" id="g-clear" ${S.clips.length ? '' : 'disabled'}>${I('trash')} Clear</button>
       <button class="btn primary" id="g-queue" ${S.clips.length ? '' : 'disabled'}>${I('download')} Add to queue</button>
     </div>
@@ -492,12 +494,15 @@ function renderGenerator() {
         <label class="check"><input type="checkbox" data-k="style.close_cs2"> Close CS2 after render</label>
         <label class="check"><input type="checkbox" data-live> Live-player HUD <span class="muted">(like a real player)</span></label>
         <label class="check"><input type="checkbox" data-k="style.concat"> Concatenate sequences into one video</label>
+        <label class="check"><input type="checkbox" data-k="style.voices"> Player voices <span class="muted">(if the demo has them)</span></label>
         <label class="check" title="CS2 always renders at 4:3 and the video is stretched to 16:9, like a stretched-resolution player's screen."><input type="checkbox" data-k="style.stretch43"> Stretch 4:3 <span class="muted" id="stretch-note">(${stretchNote(st)})</span></label>
         <label class="check"><input type="checkbox" data-k="style.trueview"> TrueView <span class="pill warn" title="CS2 only applies TrueView when the demo was recorded on the same game version.">\u26a0</span></label>
       </div>
       <div class="card"><h3>Additional</h3><div class="col" style="gap:8px">
-        <div class="linkrow" data-open="skin"><span>Custom DLL (advanced)</span><span class="v">${st.skin.on ? 'On' : 'Off'} ${I('chev', 'sm')}</span></div>
-        <div class="linkrow" data-open="sky"><span>Skybox</span><span class="v">${esc(skyName(st.sky))} ${I('chev', 'sm')}</span></div>
+        <div class="linkrow" data-open="skin"><span>Skin changer (knife, gloves, agents ...)</span><span class="v">${esc(skinSummary(st))} ${I('chev', 'sm')}</span></div>
+        <div class="linkrow" data-open="elements"><span>In-game elements</span><span class="v">${esc(elementsSummary(st))} ${I('chev', 'sm')}</span></div>
+        <div class="linkrow" data-open="environment"><span>Environment (snow, rain, fog ...)</span><span class="v">${esc(environmentName(st.weather))} ${I('chev', 'sm')}</span></div>
+        <div class="linkrow" data-open="elements"><span>X-Ray</span><span class="v">${st.xray.mode === 'outline' ? 'Outline' : 'Off'} ${I('chev', 'sm')}</span></div>
         <div class="linkrow" data-open="color"><span>Color correction</span><span class="v">${esc(gname)} ${I('chev', 'sm')}</span></div>
         <div class="linkrow" data-open="visual"><span>World tint</span><span class="v">${esc(wname_)} ${I('chev', 'sm')}</span></div>
         <div class="linkrow" data-open="visual"><span>Motion blur</span><span class="v">${mb} ${I('chev', 'sm')}</span></div>
@@ -518,11 +523,11 @@ function renderGenerator() {
   const live = $('[data-live]', body); live.checked = st.hud_style === 'live';
   live.onchange = () => { st.hud_style = live.checked ? 'live' : (st.hud_style === 'live' ? 'spectator' : st.hud_style); persist(); };
   $$('[data-res]', body).forEach(b => b.onclick = () => { [st.width, st.height] = RES[b.dataset.res]; persist(); renderGenerator(); });
-  $$('[data-open]', body).forEach(b => b.onclick = () => ({ skin: skinDialog, color: colorDialog, camera: cameraDialog, sky: skyDialog }[b.dataset.open] || (() => settingsDialog('visual')))());
+  $$('[data-open]', body).forEach(b => b.onclick = () => ({ skin: skinDialog, color: colorDialog, camera: cameraDialog, sky: skyDialog, elements: elementsDialog, environment: environmentDialog }[b.dataset.open] || (() => settingsDialog('visual')))());
   $('#g-edit').onclick = () => settingsDialog('interface');
   $('#g-inputs').onclick = inputsDialog;
   $('#g-create').onclick = e => createPopover(e.currentTarget);
-  $('#g-clear').onclick = () => { S.clips = []; S.clipSel = null; persist(); renderGenerator(); };
+  $('#g-clear').onclick = () => { seqEdit('Cleared all sequences', () => { S.clips = []; S.clipSel = null; }); renderGenerator(); };
   $('#g-queue').onclick = addToQueue;
   $('#g-map').onclick = () => mapPicker(mapUrl(S.demo), url => { S.mapPics[S.demo.id] = url; persist(); render(); });
   updateInputPreview();
@@ -554,59 +559,288 @@ function createPopover(anchor) {
     const src = $('#p-src', p).value, mode = $('#p-mode', p).value; p.remove();
     try {
       const clips = await suggest({ kill_ids: src === 'sel' ? [...S.sel] : null, multi_only: src === 'multi' });
+      const prior = JSON.stringify(S.clips);
       if (mode === 'replace') S.clips = [];
-      const k = appendClips(clips); S.clipSel = null;
+      const k = appendClips(clips, prior); S.clipSel = null;
       renderGenerator(); toast(k ? `${k} sequence${k > 1 ? 's' : ''} created` : 'Nothing new to add', k ? 'ok' : '');
     } catch (e) { fail(e); }
   };
 }
 
 function clipTitle(c) { const r = roundOf(c.round); return `${r ? roundName(r) : 'R' + c.round}`; }
+
+// ------------------------------------------------------------ sequence editor
+// One timeline per round (drag a clip to move it, drag its edges to trim it), a strip with the order of
+// the final video, and a panel for the selected clip with exact times and a list of that player's kills.
+// Every change applies at once, is confirmed at the top of the editor and can be undone (Ctrl+Z).
+const SEQ = { whole: false, win: null, zoom: 1, undo: [], redo: [], note: null, noteTimer: 0, round: null, scroll: 0, dragFrom: null };
+const MIN_CLIP = TICK;                                   // a clip is at least 1 second
+const LEAD = 2 * TICK, TAIL = Math.round(1.5 * TICK);    // footage added before / after a kill that is pulled into a clip
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const secs = t => t / TICK;
+const fmtT = s => `${Math.floor(Math.max(0, s) / 60)}:${(Math.max(0, s) % 60).toFixed(1).padStart(4, '0')}`;
+const fmtD = s => `${s >= 0 ? '+' : '\u2212'}${Math.abs(s).toFixed(1)}s`;
+const fadeOn = () => S.style.transition === 'fade';
+const fadeLen = () => (fadeOn() ? Math.max(0, +S.style.transition_seconds || 0) : 0);
+const clipsKills = c => S.demo.kills.filter(k => k.attacker_steamid === c.steamid && k.round === c.round).sort((a, b) => a.tick - b.tick);
+const clipsDeaths = c => S.demo.kills.filter(k => k.victim_steamid === c.steamid && k.round === c.round);
+const FLAG_SHORT = { headshot: 'HS', wallbang: 'WB', thru_smoke: 'Smoke', blind: 'Blind', noscope: 'No-scope', airborne: 'Air', assisted_flash: 'Flash' };
+function seqTotal() {            // length of the finished video (crossfades record a little extra, see recorder.fade_pad_seconds)
+  const n = S.clips.length, t = fadeLen();
+  return S.clips.reduce((a, c) => a + secs(c.end_tick - c.start_tick), 0) + (n && t ? (n + 1) * t : 0);
+}
+function seqHeader() {
+  const n = S.clips.length, el = $('#seq-count');
+  if (el) el.textContent = `${n} sequence${n === 1 ? '' : 's'} \u00b7 about ${mmss(seqTotal())}`;
+  for (const id of ['#g-clear', '#g-queue']) { const b = $(id); if (b) b.disabled = !n; }
+}
+function seqRefresh() { const sc = $('.tl-scroll'); if (sc) SEQ.scroll = sc.scrollLeft; renderSequences(); seqHeader(); }
+
+// --- history + confirmation
+function seqNote(text, undoable = true, kind = 'ok') {
+  SEQ.note = { text, undoable, kind };
+  clearTimeout(SEQ.noteTimer);
+  SEQ.noteTimer = setTimeout(() => { SEQ.note = null; const el = $('#seq-note'); if (el) el.innerHTML = ''; }, 7000);
+}
+function noteHtml() {
+  const n = SEQ.note; if (!n) return '';
+  return `<span class="note-chip ${n.kind}">${I('check', 'sm')} ${esc(n.text)}${n.undoable ? ' <a href="#" data-act="undo">Undo</a>' : ''}</span>`;
+}
+function seqEdit(desc, fn) {
+  const before = JSON.stringify(S.clips);
+  fn();
+  if (JSON.stringify(S.clips) === before) return false;
+  SEQ.undo.push({ s: before, d: desc }); if (SEQ.undo.length > 100) SEQ.undo.shift();
+  SEQ.redo = [];
+  persist(); seqNote(desc); seqRefresh(); flashClip(S.clipSel);
+  return true;
+}
+function seqUndo(redo) {
+  const from = redo ? SEQ.redo : SEQ.undo, to = redo ? SEQ.undo : SEQ.redo, h = from.pop();
+  if (!h) return;
+  to.push({ s: JSON.stringify(S.clips), d: h.d });
+  S.clips = JSON.parse(h.s);
+  if (!S.clips.some(c => c.id === S.clipSel)) S.clipSel = S.clips[0]?.id || null;
+  persist(); seqNote(`${redo ? 'Redone' : 'Undone'}: ${h.d}`, false, 'info'); seqRefresh(); flashClip(S.clipSel);
+}
+function flashClip(id) { requestAnimationFrame(() => $$(`[data-id="${id}"]`).forEach(el => { el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash'); })); }
+if (!window._seqKeys) {
+  window._seqKeys = true;
+  document.addEventListener('keydown', e => {
+    if (S.screen !== 'studio' || S.tab !== 'gen' || !$('#seqcard') || $('#overlay-root .scrim')) return;
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || !(e.ctrlKey || e.metaKey)) return;
+    const k = e.key.toLowerCase();
+    if (k === 'z' && !e.shiftKey) { e.preventDefault(); seqUndo(false); }
+    else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); seqUndo(true); }
+  });
+}
+
+// --- changing a clip
+function fitRange(c, s, e, keep) {          // keep = which side the user is moving ('s' | 'e'), the other side stays put
+  const r = roundOf(c.round), lo = r.live_tick, hi = Math.max(r.end_tick, c.end_tick);
+  s = Math.round(s); e = Math.round(e);
+  if (keep === 's') { s = clamp(s, lo, hi - MIN_CLIP); e = clamp(e, s + MIN_CLIP, hi); }
+  else { e = clamp(e, lo + MIN_CLIP, hi); s = clamp(s, lo, e - MIN_CLIP); }
+  return [s, e];
+}
+function setRange(c, s, e, keep = 's') {
+  c.auto ||= [c.start_tick, c.end_tick];
+  [c.start_tick, c.end_tick] = fitRange(c, s, e, keep);
+}
+const seqIndex = id => S.clips.findIndex(c => c.id === id);
+function adjustClip(id, side, deltaSec) {
+  const c = S.clips.find(x => x.id === id), i = seqIndex(id), s0 = c.start_tick, e0 = c.end_tick;
+  const d = Math.round(deltaSec * TICK);
+  const r = side === 's' ? fitRange(c, s0 + d, e0, 's') : fitRange(c, s0, e0 + d, 'e');
+  if (r[0] === s0 && r[1] === e0) { seqNote('Already at the edge of the round, nothing changed', false, 'warn'); seqRefresh(); return; }
+  seqEdit(describeRangeAfter(c, i, r, s0, e0), () => setRange(c, r[0], r[1], side));
+}
+function describeRangeAfter(c, i, r, s0, e0) {
+  const parts = [];
+  if (r[0] !== s0) parts.push(`start ${fmtD(secs(r[0] - s0))}`);
+  if (r[1] !== e0) parts.push(`end ${fmtD(secs(r[1] - e0))}`);
+  return `Clip ${i + 1}: ${parts.join(', ')} (now ${secs(r[1] - r[0]).toFixed(1)}s)`;
+}
+function includeKills(c, ticks) {          // widen the clip so every tick in `ticks` is inside, with some footage around it
+  let s = c.start_tick, e = c.end_tick;
+  for (const t of ticks) { if (t - LEAD < s) s = t - LEAD; if (t + TAIL > e) e = t + TAIL; }
+  const r = fitRange(c, s, e, 's'), i = seqIndex(c.id), n = ticks.filter(t => t < c.start_tick || t > c.end_tick).length;
+  seqEdit(`Clip ${i + 1}: ${n ? `now includes ${n === 1 ? 'the kill' : n + ' more kills'}` : 'margin added around the kill'} (${secs(r[1] - r[0]).toFixed(1)}s)`, () => setRange(c, r[0], r[1], 's'));
+}
+
 function renderSequences() {
   const card = $('#seqcard'); if (!card) return;
   if (!S.clips.length) {
     card.innerHTML = `<div class="empty-small" style="padding:46px 10px"><b style="color:var(--text);font-size:15px">No sequences yet</b><br>Select kills on the Players tab and press <b>Add to sequence</b>, or press <b>Create sequences</b> above.</div>`;
     return;
   }
-  const rows = S.clips.map((c, i) => `<tr draggable="true" data-i="${i}" class="${S.clipSel === c.id ? 'row-sel' : ''}">
-      <td class="handle">${I('grip', 'sm')}</td><td>${i + 1}</td><td>${esc(c.player)}</td><td>${esc(clipTitle(c))}</td>
-      <td><input type="text" value="${esc(c.label)}" data-name="${i}" style="height:28px;max-width:200px"></td><td>${c.kills}</td>
-      <td class="muted">${((c.end_tick - c.start_tick) / TICK).toFixed(1)}s</td>
-      <td style="white-space:nowrap;text-align:right"><button class="btn ghost sm icon-btn" data-up="${i}" title="Move up">${I('up', 'sm')}</button><button class="btn ghost sm icon-btn" data-dn="${i}" title="Move down">${I('down', 'sm')}</button><button class="btn ghost sm icon-btn" data-rm="${i}" title="Remove">${I('x', 'sm')}</button></td></tr>`).join('');
-  const total = S.clips.reduce((a, c) => a + (c.end_tick - c.start_tick), 0);
-  const cs = S.clips.find(c => c.id === S.clipSel);
-  card.innerHTML = `<table class="seq"><thead><tr><th></th><th>#</th><th>Player</th><th>Round</th><th>Name</th><th>Kills</th><th>Length</th><th></th></tr></thead><tbody>${rows}</tbody></table>
-    <div style="padding:0 14px 14px"><div class="timeline">${S.clips.map(c => `<div data-t="${c.id}" class="${S.clipSel === c.id ? 'on' : ''}" style="flex:${(c.end_tick - c.start_tick) / total}" title="${esc(c.label)}">${(c.end_tick - c.start_tick) / total > .07 ? esc(clipTitle(c).replace('Round ', 'R')) : ''}</div>`).join('')}</div>
-    ${cs ? `<div class="row wrap" style="margin-top:12px"><b>${esc(cs.label)}</b><span class="muted">starts ${((cs.first_tick - cs.start_tick) / TICK).toFixed(1)}s before the first kill</span>
-      <span class="right"></span><label class="row muted">Start shift (s)<input type="number" id="sh-s" value="0" step="0.5" style="width:80px"></label>
-      <label class="row muted">End shift (s)<input type="number" id="sh-e" value="0" step="0.5" style="width:80px"></label><button class="btn" id="sh-apply">Apply</button></div>
-      <div class="muted" style="margin-top:6px;font-size:11px">Negative start shift = begin earlier. Positive end shift = end later. Clips stay inside their round.</div>` : '<div class="muted" style="margin-top:8px;font-size:12px">Click a row or a block in the timeline to trim it. Drag rows to reorder - the video follows this order.</div>'}</div>`;
-  const tb = $('tbody', card);
-  tb.onclick = e => {
-    const b = e.target.closest('button'), tr = e.target.closest('tr'); if (!tr || e.target.matches('input')) return;
-    const i = +tr.dataset.i;
-    if (b?.dataset.up !== undefined) { if (i > 0) [S.clips[i - 1], S.clips[i]] = [S.clips[i], S.clips[i - 1]]; }
-    else if (b?.dataset.dn !== undefined) { if (i < S.clips.length - 1) [S.clips[i + 1], S.clips[i]] = [S.clips[i], S.clips[i + 1]]; }
-    else if (b?.dataset.rm !== undefined) { S.clips.splice(i, 1); if (!S.clips.some(c => c.id === S.clipSel)) S.clipSel = null; }
-    else S.clipSel = S.clips[i].id;
-    persist(); renderGenerator();
+  if (!S.clips.some(c => c.id === S.clipSel)) S.clipSel = S.clips[0].id;
+  const sel = S.clips.find(c => c.id === S.clipSel), si = seqIndex(sel.id);
+  if (SEQ.round == null || !roundOf(SEQ.round)) SEQ.round = sel.round;
+  const rd = roundOf(SEQ.round) || roundOf(sel.round);
+  const roundsWith = new Set(S.clips.map(c => c.round));
+  const t = fadeLen();
+
+  // ---- overview of the whole match
+  const ov = S.demo.rounds.map(r => {
+    const n = S.clips.filter(c => c.round === r.round).length, span = Math.max(1, r.end_tick - r.live_tick);
+    return `<button class="ov-r ${r.round === SEQ.round ? 'on' : ''} ${n ? 'has' : ''}" data-ovr="${r.round}" style="flex:${span}" title="${esc(roundName(r))}${n ? ` \u00b7 ${n} clip${n > 1 ? 's' : ''}` : ''}">${r.knife ? 'K' : r.game_round}${n ? `<i>${n}</i>` : ''}</button>`;
+  }).join('');
+
+  // ---- strip: the order of the final video
+  const strip = S.clips.map((c, i) => `${i && fadeOn() ? `<span class="xf" title="Crossfade ${t}s">\u29d6</span>` : ''}<div class="si ${c.id === S.clipSel ? 'on' : ''}" draggable="true" data-id="${c.id}" data-si="${i}" style="flex:${Math.max(1, secs(c.end_tick - c.start_tick))} 1 ${96}px" title="${esc(c.label)} \u2014 drag to reorder">
+      <span class="n">${i + 1}</span><span class="tt"><b>${esc(clipTitle(c).replace('Round ', 'R'))}</b> ${esc(c.player)}</span><span class="mm">${c.kills}K \u00b7 ${secs(c.end_tick - c.start_tick).toFixed(1)}s</span></div>`).join('');
+
+  // ---- the round timeline
+  const here = S.clips.map((c, i) => ({ c, i })).filter(x => x.c.round === rd.round);
+  // the visible window: the whole round, or (default) just the clips with 10 s around them so they are big enough to grab
+  let T0 = rd.live_tick, T1 = rd.end_tick;
+  const lo0 = Math.min(...here.map(x => x.c.start_tick), T1), hi0 = Math.max(...here.map(x => x.c.end_tick), T0);
+  for (const { c } of here) { T0 = Math.min(T0, c.start_tick); T1 = Math.max(T1, c.end_tick); }
+  const W = SEQ.win;
+  if (SEQ.whole) { SEQ.win = null; }
+  else {
+    if (!W || W.round !== rd.round || lo0 < W.t0 || hi0 > W.t1) SEQ.win = { round: rd.round, t0: Math.max(T0, lo0 - 10 * TICK), t1: Math.min(T1, hi0 + 10 * TICK) };
+    T0 = SEQ.win.t0; T1 = SEQ.win.t1;
+  }
+  const span = Math.max(1, T1 - T0), pct = tk => ((tk - T0) / span * 100).toFixed(3);
+  const total = span / TICK;
+  const step = [1, 2, 5, 10, 15, 30, 60].find(s => total / s <= 12 * SEQ.zoom) || 60;
+  let ruler = '';
+  for (let s = Math.ceil((T0 - rd.live_tick) / TICK / step) * step; rd.live_tick + s * TICK <= T1; s += step) {
+    ruler += `<div class="rt" style="left:${pct(rd.live_tick + s * TICK)}%"><span>${mmss(Math.max(0, s))}</span></div>`;
+  }
+  const lanes = here.map(({ c, i }) => {
+    const kills = clipsKills(c), deaths = clipsDeaths(c), isSel = c.id === S.clipSel;
+    const marks = kills.map((k, j) => {
+      const inside = k.tick >= c.start_tick && k.tick <= c.end_tick;
+      const near = inside && ((k.tick - c.start_tick) / TICK + t < 0.5 || (c.end_tick - k.tick) / TICK + t < 1.0);
+      return `<span class="km ${inside ? (near ? 'near' : 'in') : 'out'}" style="left:${pct(k.tick)}%" title="Kill ${j + 1} \u00b7 ${fmtT(secs(k.tick - rd.live_tick))} \u00b7 ${esc(wname(k.weapon))} \u2192 ${esc(k.victim)}${inside ? (near ? ' \u00b7 very close to the edge of the clip' : '') : ' \u00b7 NOT in this clip'}">${j + 1}</span>`;
+    }).join('') + deaths.map(k => `<span class="dm" style="left:${pct(k.tick)}%" title="${esc(c.player)} dies \u00b7 ${fmtT(secs(k.tick - rd.live_tick))}">\u00d7</span>`).join('');
+    const padPct = (t / Math.max(0.1, secs(c.end_tick - c.start_tick)) * 100).toFixed(2);
+    return `<div class="lane ${isSel ? 'on' : ''}">${marks}
+      <div class="blk ${isSel ? 'on' : ''}" data-id="${c.id}" style="left:${pct(c.start_tick)}%;width:${((c.end_tick - c.start_tick) / span * 100).toFixed(3)}%">
+        ${t ? `<i class="pad l" style="width:${padPct}%" title="Extra ${t}s recorded for the crossfade"></i><i class="pad r" style="width:${padPct}%" title="Extra ${t}s recorded for the crossfade"></i>` : ''}
+        <b class="h hl" data-h="l"></b><span class="bl"><em>${i + 1}</em> ${esc(c.label)}</span><span class="bt"></span><b class="h hr" data-h="r"></b></div></div>`;
+  }).join('');
+  const labels = here.map(({ c, i }) => `<div class="ll ${c.id === S.clipSel ? 'on' : ''}" data-id="${c.id}" data-pick="${c.id}"><em>${i + 1}</em><span>${esc(c.player)}<small>${c.kills}K \u00b7 ${secs(c.end_tick - c.start_tick).toFixed(1)}s</small></span></div>`).join('');
+  const neighbours = [...roundsWith].map(r => roundOf(r)).filter(Boolean).sort((a, b) => a.round - b.round);
+  const ni = neighbours.findIndex(r => r.round === rd.round);
+
+  // ---- the selected clip
+  const kills = clipsKills(sel), r0 = rd.live_tick;
+  const inC = k => k.tick >= sel.start_tick && k.tick <= sel.end_tick;
+  const out = kills.filter(k => !inC(k));
+  const rows = kills.map((k, j) => {
+    const inside = inC(k), near = inside && ((k.tick - sel.start_tick) / TICK + t < 0.5 || (sel.end_tick - k.tick) / TICK + t < 1.0);
+    const st = !inside ? '<span class="chip bad">Not in clip</span>' : near ? '<span class="chip warn">Very close to the edge</span>' : '<span class="chip ok">In clip</span>';
+    return `<tr class="${inside ? '' : 'dim'}"><td>${j + 1}</td><td class="mono">${fmtT(secs(k.tick - r0))}</td><td>${wsvg(k.weapon, k.attacker_team)}</td><td>${esc(k.victim)}</td>
+      <td class="muted">${(k.flags || []).map(f => FLAG_SHORT[f] || f).join(' \u00b7 ')}</td><td>${st}</td>
+      <td style="text-align:right">${inside && !near ? '' : `<button class="btn sm" data-inc="${k.tick}">${inside ? 'Add margin' : 'Include'}</button>`}</td></tr>`;
+  }).join('');
+  const stepper = (side, label, val) => `<div class="stp"><span class="lb">${label}</span>
+      <div class="sb"><button data-adj="${side}:-1" title="1 second earlier">\u22121s</button><button data-adj="${side}:-0.1" title="0.1 second earlier">\u22120.1</button>
+      <input type="number" step="0.1" data-set="${side}" value="${val.toFixed(1)}" title="seconds into the round">
+      <button data-adj="${side}:0.1" title="0.1 second later">+0.1</button><button data-adj="${side}:1" title="1 second later">+1s</button></div></div>`;
+  const changed = sel.auto && (sel.auto[0] !== sel.start_tick || sel.auto[1] !== sel.end_tick);
+  card.innerHTML = `
+    <div class="seq-bar">
+      <button class="btn sm" data-act="undo" ${SEQ.undo.length ? '' : 'disabled'} title="Ctrl+Z">\u21b6 Undo</button><button class="btn sm" data-act="redo" ${SEQ.redo.length ? '' : 'disabled'} title="Ctrl+Y">\u21b7 Redo</button>
+      <span id="seq-note" class="grow">${noteHtml()}</span>
+      ${t ? `<span class="muted" style="font-size:11px">Crossfade ${t}s: each clip is recorded ${t}s longer on both sides so no kill is lost in the blend</span>` : ''}
+    </div>
+    <div class="seq-sec"><div class="ov">${ov}</div><div class="muted ov-h">Match overview \u00b7 click a round to open it. Numbers show how many clips it has.</div></div>
+    <div class="seq-sec"><div class="seq-h"><b>Order in the video</b><span class="muted">drag to reorder</span></div><div class="strip">${strip}</div></div>
+    <div class="seq-sec"><div class="seq-h"><b>${esc(roundName(rd))}</b><span class="muted">${mmss(rd.end_tick / TICK - rd.live_tick / TICK)} long</span><span class="grow"></span>
+      <button class="btn sm ${SEQ.whole ? 'primary' : ''}" data-act="whole" title="Show the entire round instead of just the area around the clips">Whole round</button><button class="btn sm ghost" data-act="rprev" ${ni > 0 ? '' : 'disabled'} title="Previous round with clips">\u25c0</button><button class="btn sm ghost" data-act="rnext" ${ni >= 0 && ni < neighbours.length - 1 ? '' : 'disabled'} title="Next round with clips">\u25b6</button>
+      <span class="muted">Zoom</span><button class="btn sm" data-act="zout">\u2212</button><span class="muted" style="min-width:28px;text-align:center">${SEQ.zoom}\u00d7</span><button class="btn sm" data-act="zin">+</button></div>
+      ${here.length ? `<div class="tl-grid"><div class="tl-labels"><div class="tl-corner"></div>${labels}</div>
+        <div class="tl-scroll"><div class="tl-inner" style="width:${SEQ.zoom * 100}%" data-t0="${T0}" data-span="${span}"><div class="tl-ruler">${ruler}</div>${lanes}</div></div></div>
+        <div class="muted" style="font-size:11px;padding:6px 2px 0">Drag a block to move it \u00b7 drag its edges to trim \u00b7 hold Alt for free movement. </div><div class="legend"><span><i class="km in">1</i> kill inside the clip</span><span><i class="km near">2</i> kill very close to the clip edge</span><span><i class="km out">3</i> kill NOT in the clip</span><span><i class="dm">\u00d7</i> player dies</span></div>`
+        : `<div class="empty-small" style="padding:26px">No clips in this round yet. Pick a round that has a number on the overview.</div>`}</div>
+    <div class="seq-sec detail"><div class="seq-h"><b>Clip ${si + 1} of ${S.clips.length}</b><input type="text" id="cl-name" value="${esc(sel.label)}" style="height:28px;max-width:230px"><span class="muted">${esc(sel.player)} \u00b7 ${esc(clipTitle(sel))}</span><span class="grow"></span>
+        <button class="btn sm" data-act="earlier" ${si > 0 ? '' : 'disabled'}>\u25c0 Earlier in video</button><button class="btn sm" data-act="later" ${si < S.clips.length - 1 ? '' : 'disabled'}>Later in video \u25b6</button><button class="btn sm" data-act="dup">Duplicate</button><button class="btn sm" data-act="remove">${I('trash', 'sm')} Remove</button></div>
+      <div class="stp-row">${stepper('s', 'Starts at', secs(sel.start_tick - r0))}${stepper('e', 'Ends at', secs(sel.end_tick - r0))}
+        <div class="stp"><span class="lb">Length</span><div class="len">${secs(sel.end_tick - sel.start_tick).toFixed(1)}s${changed ? `<small>automatic was ${secs(sel.auto[1] - sel.auto[0]).toFixed(1)}s</small>` : ''}</div>${changed ? '<button class="btn sm" data-act="reset" style="margin-top:6px">Reset to automatic</button>' : ''}</div></div>
+      <div class="muted" style="font-size:11px;margin:4px 0 10px">Times are seconds into the round. Changes apply immediately, the block above moves and you get a confirmation at the top.</div>
+      <div class="seq-h"><b>Kills in this round</b><span class="muted">${kills.length - out.length} of ${kills.length} in this clip</span><span class="grow"></span>
+        ${out.length ? `<button class="btn sm primary" data-act="incall">Include all ${kills.length} kills</button>` : '<span class="chip ok">All kills are in the clip</span>'}</div>
+      <table class="seq kt"><tbody>${rows || '<tr><td class="muted">No kills by this player in the round.</td></tr>'}</tbody></table></div>`;
+
+  // ---- wiring
+  const sc = $('.tl-scroll', card); if (sc) sc.scrollLeft = SEQ.scroll;
+  const act = (a, e) => {
+    e && e.preventDefault();
+    const c = sel, i = si;
+    if (a === 'undo') seqUndo(false); else if (a === 'redo') seqUndo(true);
+    else if (a === 'whole') { SEQ.whole = !SEQ.whole; SEQ.scroll = 0; seqRefresh(); }
+    else if (a === 'zin') { SEQ.zoom = Math.min(16, SEQ.zoom * 2); seqRefresh(); } else if (a === 'zout') { SEQ.zoom = Math.max(1, SEQ.zoom / 2); seqRefresh(); }
+    else if (a === 'rprev' || a === 'rnext') { const n = neighbours[ni + (a === 'rnext' ? 1 : -1)]; if (n) { SEQ.round = n.round; S.clipSel = S.clips.find(x => x.round === n.round).id; SEQ.scroll = 0; seqRefresh(); } }
+    else if (a === 'earlier' || a === 'later') {
+      const j = i + (a === 'later' ? 1 : -1); if (j < 0 || j >= S.clips.length) return;
+      seqEdit(`Clip ${i + 1} moved ${a === 'later' ? 'later' : 'earlier'} in the video (now #${j + 1})`, () => { [S.clips[i], S.clips[j]] = [S.clips[j], S.clips[i]]; });
+    }
+    else if (a === 'remove') seqEdit(`Removed clip ${i + 1} (${c.label})`, () => { S.clips.splice(i, 1); S.clipSel = (S.clips[i] || S.clips[i - 1])?.id || null; });
+    else if (a === 'dup') seqEdit(`Duplicated clip ${i + 1}`, () => { const d = { ...JSON.parse(JSON.stringify(c)), id: cid() }; S.clips.splice(i + 1, 0, d); S.clipSel = d.id; });
+    else if (a === 'reset') seqEdit(`Clip ${i + 1} reset to the automatic length`, () => { [c.start_tick, c.end_tick] = c.auto; delete c.auto; });
+    else if (a === 'incall') includeKills(c, kills.map(k => k.tick));
   };
-  $$('[data-name]', card).forEach(inp => inp.oninput = () => { S.clips[+inp.dataset.name].label = inp.value; persist(); });
-  $$('[data-t]', card).forEach(d => d.onclick = () => { S.clipSel = d.dataset.t; renderSequences(); });
-  let drag = null;
-  $$('tbody tr', card).forEach(tr => {
-    tr.ondragstart = () => { drag = +tr.dataset.i; };
-    tr.ondragover = e => { e.preventDefault(); tr.classList.add('dragover'); };
-    tr.ondragleave = () => tr.classList.remove('dragover');
-    tr.ondrop = e => { e.preventDefault(); const to = +tr.dataset.i; if (drag != null && drag !== to) { const [m] = S.clips.splice(drag, 1); S.clips.splice(to, 0, m); persist(); renderGenerator(); } };
+  $$('[data-act]', card).forEach(b => b.onclick = e => act(b.dataset.act, e));
+  $$('[data-ovr]', card).forEach(b => b.onclick = () => { SEQ.round = +b.dataset.ovr; const c = S.clips.find(x => x.round === SEQ.round); if (c) S.clipSel = c.id; SEQ.scroll = 0; seqRefresh(); });
+  $$('[data-pick]', card).forEach(b => b.onclick = () => { S.clipSel = b.dataset.pick; seqRefresh(); });
+  $$('[data-adj]', card).forEach(b => b.onclick = () => { const [sd, d] = b.dataset.adj.split(':'); adjustClip(sel.id, sd, +d); });
+  $$('[data-set]', card).forEach(inp => inp.onchange = () => {
+    const sd = inp.dataset.set, tk = r0 + Math.round(+inp.value * TICK), s0 = sel.start_tick, e0 = sel.end_tick;
+    const r = sd === 's' ? fitRange(sel, tk, e0, 's') : fitRange(sel, s0, tk, 'e');
+    if (r[0] === s0 && r[1] === e0) { seqNote('That time is outside the round or too short, nothing changed', false, 'warn'); seqRefresh(); return; }
+    seqEdit(describeRangeAfter(sel, si, r, s0, e0), () => setRange(sel, r[0], r[1], sd));
   });
-  const ap = $('#sh-apply', card);
-  if (ap) ap.onclick = () => {
-    const c = S.clips.find(x => x.id === S.clipSel), r = roundOf(c.round);
-    c.start_tick = Math.max(r.live_tick, Math.round(c.start_tick + $('#sh-s', card).value * TICK));
-    c.end_tick = Math.min(r.end_tick, Math.round(c.end_tick + $('#sh-e', card).value * TICK));
-    if (c.end_tick - c.start_tick < 64) c.end_tick = c.start_tick + 64;
-    persist(); renderGenerator();
+  $$('[data-inc]', card).forEach(b => b.onclick = () => includeKills(sel, [+b.dataset.inc]));
+  const nm = $('#cl-name', card); if (nm) nm.oninput = () => { sel.label = nm.value; persist(); };
+
+  // strip: select + reorder by dragging
+  $$('.si', card).forEach(el => {
+    el.onclick = () => { S.clipSel = el.dataset.id; SEQ.round = S.clips[+el.dataset.si].round; SEQ.scroll = 0; seqRefresh(); };
+    el.ondragstart = e => { SEQ.dragFrom = +el.dataset.si; e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', el.dataset.si); } catch { /* ok */ } };
+    el.ondragover = e => { e.preventDefault(); el.classList.add('over'); };
+    el.ondragleave = () => el.classList.remove('over');
+    el.ondrop = e => {
+      e.preventDefault(); el.classList.remove('over');
+      const from = SEQ.dragFrom, to = +el.dataset.si; SEQ.dragFrom = null;
+      if (from == null || from === to) return;
+      seqEdit(`Clip ${from + 1} moved to position ${to + 1}`, () => { const [m] = S.clips.splice(from, 1); S.clips.splice(to, 0, m); });
+    };
+  });
+
+  // timeline: drag a block to move it, drag an edge to trim
+  const inner = $('.tl-inner', card);
+  if (inner) inner.onpointerdown = e => {
+    const blk = e.target.closest('.blk'); if (!blk || e.button !== 0) return;
+    const c = S.clips.find(x => x.id === blk.dataset.id), i = seqIndex(c.id);
+    const mode = e.target.dataset.h || 'move', ppt = inner.getBoundingClientRect().width / span;
+    const s0 = c.start_tick, e0 = c.end_tick, x0 = e.clientX, lo = Math.max(rd.live_tick, T0), hi = Math.min(Math.max(rd.end_tick, e0), T1);
+    let a = s0, b = e0, moved = false;
+    const free = ev => ev.altKey;
+    const snap = (v, ev) => (free(ev) ? Math.round(v) : Math.round(Math.round(v / (TICK / 10)) * (TICK / 10)));
+    const label = $('.bt', blk);
+    blk.setPointerCapture(e.pointerId); blk.classList.add('drag'); e.preventDefault();
+    blk.onpointermove = ev => {
+      const dx = ev.clientX - x0; if (Math.abs(dx) > 3) moved = true; if (!moved) return;
+      const dt = dx / ppt;
+      if (mode === 'move') { const len = e0 - s0; a = clamp(snap(s0 + dt, ev), lo, hi - len); b = a + len; }
+      else if (mode === 'l') { a = clamp(snap(s0 + dt, ev), lo, e0 - MIN_CLIP); b = e0; }
+      else { b = clamp(snap(e0 + dt, ev), s0 + MIN_CLIP, hi); a = s0; }
+      blk.style.left = `${(a - T0) / span * 100}%`; blk.style.width = `${(b - a) / span * 100}%`;
+      label.textContent = `${fmtT(secs(a - lo))} \u2013 ${fmtT(secs(b - lo))} \u00b7 ${secs(b - a).toFixed(1)}s`;
+    };
+    blk.onpointerup = blk.onpointercancel = ev => {
+      blk.onpointermove = blk.onpointerup = blk.onpointercancel = null; blk.classList.remove('drag');
+      if (!moved) { S.clipSel = c.id; seqRefresh(); return; }
+      S.clipSel = c.id;
+      if (a === s0 && b === e0) { seqRefresh(); return; }
+      const what = mode === 'move' ? `moved ${fmtD(secs(a - s0))}` : null;
+      seqEdit(what ? `Clip ${i + 1} ${what} (now ${fmtT(secs(a - lo))} \u2013 ${fmtT(secs(b - lo))})` : describeRangeAfter(c, i, [a, b], s0, e0), () => setRange(c, a, b, mode === 'r' ? 'e' : 's'));
+    };
   };
 }
 
@@ -648,7 +882,7 @@ function modal({ title, body, wide, actions = [], onOpen, onClose }) {
   $('#overlay-root').appendChild(sc);
   let closed = false;
   const close = () => { if (closed) return; closed = true; sc.remove(); document.removeEventListener('keydown', esc_); onClose && onClose(); };
-  const esc_ = e => { if (e.key === 'Escape') close(); };
+  const esc_ = e => { if (e.key === 'Escape' && $('#overlay-root').lastElementChild === sc) close(); };   // only the top dialog
   document.addEventListener('keydown', esc_);
   sc.onmousedown = e => { if (e.target === sc) close(); };
   $('[data-x]', sc).onclick = close;
@@ -771,61 +1005,197 @@ function cameraDialog() {
   });
 }
 
+const OVERLAY_PRESETS = {
+  rigid: { label: 'Rigid (red)', v: { color: '#e5383b', key_color: '#0d0d12', key_opacity: 70, border_color: '#ffffff', border_pressed: '#ffffff', border_width: 2, radius: 8, text_color: '#ffffff', mouse_shape: 'capsule' } },
+  sharp: { label: 'Sharp square', v: { color: '#e5383b', key_color: '#101010', key_opacity: 85, border_color: '#d0d0d0', border_pressed: '#ff6a6d', border_width: 3, radius: 0, text_color: '#ffffff', mouse_shape: 'block' } },
+  soft: { label: 'Soft (pink)', v: { color: '#e8467c', key_color: '#0e0e14', key_opacity: 62, border_color: '#ffffff', border_pressed: '#ffffff', border_width: 2, radius: 17, text_color: '#ffffff', mouse_shape: 'gaming' } },
+};
+
 function inputsDialog() {
   let timer, root;
+  const slider = (k, label, min, max) => `<label class="field">${label}<div class="slider"><input type="range" data-k="style.inputs.${k}" min="${min}" max="${max}"><output></output></div></label>`;
+  const color = (k, label) => `<label class="field">${label}<input type="color" data-k="style.inputs.${k}"></label>`;
   modal({
     title: 'Input overlay', onClose: () => { persist(); updateInputPreview(); },
-    body: `<div class="preview-box" style="margin:0 0 14px;min-height:150px"><img id="io-img" style="max-height:140px" alt="preview"></div>
+    body: `<div class="preview-box" style="margin:0 0 14px;min-height:150px;background:#3b4a3b"><img id="io-img" style="max-height:150px" alt="preview"></div>
       <label class="check"><input type="checkbox" data-k="style.inputs.on"> Show the overlay in the video</label>
-      <div class="section-title" style="margin-top:14px">Position</div><div class="row wrap">${S.meta.corners.map(c => `<label class="opt ${S.style.inputs.corner === c ? 'on' : ''}" style="padding:7px 12px"><input type="radio" name="corner" data-k="style.inputs.corner" value="${c}"><b style="font-weight:550">${c.replace('-', ' ')}</b></label>`).join('')}</div>
-      <div class="grid2" style="margin-top:14px"><label class="field">Size (%)<div class="slider"><input type="range" data-k="style.inputs.scale" min="50" max="220"><output></output></div></label>
-        <label class="field">Opacity (%)<div class="slider"><input type="range" data-k="style.inputs.opacity" min="20" max="100"><output></output></div></label>
-        <label class="field">Pressed-key color<input type="color" data-k="style.inputs.color"></label>
+      <div class="section-title" style="margin-top:14px">Look</div>
+      <div class="row wrap" id="io-presets">${Object.entries(OVERLAY_PRESETS).map(([id, p]) => `<button class="btn sm" data-preset="${id}">${p.label}</button>`).join('')}</div>
+      <div class="grid2" style="margin-top:12px">
+        ${color('color', 'Pressed key fill')}${color('key_color', 'Idle key fill')}
+        ${color('border_color', 'Border')}${color('border_pressed', 'Border (pressed)')}
+        ${slider('border_width', 'Border thickness (px, 0 = none)', 0, 8)}${slider('radius', 'Corner rounding (%)', 0, 50)}
+        ${slider('key_opacity', 'Idle key fill (%)', 0, 100)}${color('text_color', 'Letter colour')}
+        <label class="field">Mouse shape<select data-k="style.inputs.mouse_shape"><option value="capsule">Capsule</option><option value="block">Block</option><option value="gaming">Gaming mouse</option></select></label>
+        ${slider('label_size', 'Letter size (%)', 60, 150)}</div>
+      <div class="section-title" style="margin-top:14px">Position and size</div><div class="row wrap">${S.meta.corners.map(c => `<label class="opt ${S.style.inputs.corner === c ? 'on' : ''}" style="padding:7px 12px"><input type="radio" name="corner" data-k="style.inputs.corner" value="${c}"><b style="font-weight:550">${c.replace('-', ' ')}</b></label>`).join('')}</div>
+      <div class="grid2" style="margin-top:12px">${slider('scale', 'Size (%)', 50, 220)}${slider('opacity', 'Overall opacity (%)', 20, 100)}
         <div class="col" style="gap:2px;margin-top:6px"><label class="check"><input type="checkbox" data-k="style.inputs.show_mouse"> Mouse buttons</label><label class="check"><input type="checkbox" data-k="style.inputs.show_extra"> Shift / crouch / jump row</label></div></div>
       <div class="muted" style="margin-top:12px;font-size:11px">The key presses come from the demo itself, so they match what the player did, tick by tick.</div>`,
     actions: [{ label: 'Confirm', primary: true }],
-    onOpen: mm => { root = mm.el; wire(mm.body, k => {
-      if (k === 'style.inputs.corner') $$('.opt', mm.body).forEach(o => o.classList.toggle('on', $('input', o).checked));
-      clearTimeout(timer); timer = setTimeout(prev, 150);
-    }); prev(); },
+    onOpen: mm => {
+      root = mm.el;
+      const refresh = () => { clearTimeout(timer); timer = setTimeout(prev, 120); };
+      wire(mm.body, k => {
+        if (k === 'style.inputs.corner') $$('.opt', mm.body).forEach(o => o.classList.toggle('on', $('input', o).checked));
+        refresh();
+      });
+      $$('#io-presets [data-preset]', mm.body).forEach(btn => btn.onclick = () => {
+        Object.assign(S.style.inputs, OVERLAY_PRESETS[btn.dataset.preset].v);
+        $$('[data-k^="style.inputs."]', mm.body).forEach(el => {     // show the new values in the controls
+          const v = get(S, el.dataset.k);
+          if (el.type === 'checkbox') el.checked = !!v; else if (el.type !== 'radio') el.value = v ?? '';
+          const out = el.closest('.slider')?.querySelector('output'); if (out) out.textContent = v;
+        });
+        persist(); refresh(); toast && toast(`Look: ${OVERLAY_PRESETS[btn.dataset.preset].label}`);
+      });
+      prev();
+    },
   });
   async function prev() { try { const b = await api('/api/preview/inputs', { inputs: S.style.inputs }); $('#io-img', root).src = URL.createObjectURL(b); } catch { /* optional */ } }
-}
-
-function skinDialog() {
-  modal({
-    title: 'Custom DLL (advanced)', onClose: () => { persist(); S.tab === 'gen' && renderGenerator(); },
-    body: `<div class="note info" style="margin-bottom:14px">CS2 demos already show the skins the players really had. HLAE can also load a DLL of your own into CS2 (its <span class="mono">mirv_loadlibrary</span> command). This option loads the DLL you pick, together with your demo. That is all it does: <b>this app does not include or recommend any skin-changer DLL.</b></div>
-      <label class="check"><input type="checkbox" data-k="style.skin.on"> Load this DLL when rendering</label>
-      <label class="field" style="margin-top:12px">Path to the .dll<div class="row"><input type="text" data-k="cfg.skin_dll_path" placeholder="C:\\Tools\\my-plugin.dll"><button class="btn" id="sk-b">Browse</button></div></label>
-      <div class="muted" style="margin-top:12px;font-size:12px">A DLL runs inside the game with full access to it. Only use files you built yourself or trust completely (scan them first, for example on VirusTotal). CS2 always starts with <span class="mono">-insecure</span> from this app, so VAC is off, and it must never be used online or for matchmaking.</div>`,
-    actions: [{ label: 'Confirm', primary: true }],
-    onOpen: mm => { wire(mm.body); $('#sk-b', mm.body).onclick = async () => { const p = await pickFile('file', 'Choose a DLL', [['DLL', '*.dll']]); if (p) { S.cfg.skin_dll_path = p; persistCfg(); $('[data-k="cfg.skin_dll_path"]', mm.body).value = p; } }; },
-  });
 }
 
 const skyName = sk => {
   if (!sk || !sk.on) return 'Default';
   const p = (S.meta.sky_presets || []).find(x => x.material === sk.material);
-  const bits = [sk.material ? (p ? p.name : 'Custom sky') : null, sk.color ? 'colour' : null, sk.clouds && sk.clouds !== 'default' ? 'clouds ' + sk.clouds : null].filter(Boolean);
+  const bits = [sk.material ? (p ? p.name : 'Custom sky') : null, sk.clouds && sk.clouds !== 'default' ? 'clouds ' + sk.clouds : null].filter(Boolean);
   return bits.length ? bits.join(', ') : 'Default';
 };
+function elementsSummary(st) {
+  const e = st.elements, n = [st.sky.on || st.sky.tint, e.killfeed.on || e.killfeed.look_on, e.smoke.on, e.trails.on, e.teamid.on, e.flash.on, st.xray.color_on].filter(Boolean).length;
+  return n ? `${n} changed` : 'Default';
+}
 
-function skyDialog() {
+// the colours / effects of things inside the game, like the reference picture: tick a row, then pick its colours
+function elementsDialog() {
+  const cp = (k, label) => `<label class="cp"><span>${label}</span><input type="color" data-k="${k}"></label>`;
+  const tc = base => cp(base + '.t', 'T') + cp(base + '.ct', 'CT');
+  const row = (on, title, pickers, hint = '') => `<div class="crow" data-en="${on}"><label class="check"><input type="checkbox" data-k="${on}"> ${title}</label><div class="cps">${pickers}</div>${hint ? `<small class="muted">${hint}</small>` : ''}</div>`;
+  const E = 'style.elements.';
+  const sk = S.style.sky; if (!sk.color) sk.color = '#7aa7ff'; if (!sk.cloud_color) sk.cloud_color = '#ffffff';
+  modal({
+    title: 'In-game elements', wide: true, onClose: () => { persist(); S.tab === 'gen' && renderGenerator(); },
+    body: `<div class="note info" style="margin-bottom:14px">These change how things look <b>inside the recording</b> (HLAE and CS2 console commands). Nothing here touches CS2 itself or other players. Tick a row to switch it on.</div>
+      <div class="section-title">In-game colors</div>
+      <div class="cgrid"><div class="crows">
+        ${row('style.sky.tint', 'Change sky color', cp('style.sky.color', 'Sky') + cp('style.sky.cloud_color', 'Clouds'))}
+        ${row(E + 'killfeed.on', 'Override killfeed colors', tc(E + 'killfeed'))}
+        ${row(E + 'smoke.on', 'Change smoke color', tc(E + 'smoke'), 'Applies to smokes thrown after the clip starts.')}
+        ${row(E + 'trails.on', 'Change grenade trail color', tc(E + 'trails'))}
+        ${row(E + 'teamid.on', 'Change team marker color', tc(E + 'teamid'), 'The coloured mark above players.')}
+        ${row('style.xray.color_on', 'Change X-Ray color', tc('style.xray'), 'Needs X-Ray below to be on.')}
+      </div><div class="cside">
+        <div class="cbox"><span class="lb">Custom sky</span><button class="btn" id="el-sky"></button></div>
+        <div class="cbox"><span class="lb">Killfeed appearance</span><button class="btn" id="el-kf"></button></div>
+      </div></div>
+      <div class="section-title" style="margin-top:18px">X-Ray</div>
+      <div class="grid2"><label class="field">Mode<select data-k="style.xray.mode"><option value="off">Off</option><option value="outline">Outline through walls</option></select></label>
+        <div class="col" style="gap:2px;margin-top:22px"><label class="check"><input type="checkbox" data-k="style.xray.hide_smoke"> Do not outline smoke grenades</label></div></div>
+      <div class="muted" style="font-size:11.5px;margin-top:6px">CS2 has one X-ray style: the spectator outline (<span class="mono">spec_show_xray</span>). HLAE can recolour it, but neither of them has a solid-fill or skeleton mode, so those are not offered here rather than faking them.</div>
+      <div class="section-title" style="margin-top:18px">Effects</div>
+      <div class="grid2"><div><label class="check"><input type="checkbox" data-k="${E}flash.on"> Reduce flashbang effect</label>
+          <label class="field" style="margin-top:6px">Removed (%)<div class="slider"><input type="range" data-k="${E}flash.strength" min="0" max="100"><output></output></div></label></div>
+        <label class="field">Grenade trail width (0 = game default)<input type="number" data-k="${E}trails.width" min="0" step="0.5"></label></div>
+      <div class="section-title" style="margin-top:18px">Sound</div>
+      <label class="check"><input type="checkbox" data-k="style.voices"> Player voices</label>
+      <div class="muted" style="font-size:11.5px;margin-top:4px">Plays everyone's voice chat if the demo contains it (CS2 only does this when <span class="mono">tv_listen_voice_indices</span> is set before the demo loads, which this option does). Valve matchmaking demos have no voice. FACEIT demos can have it (reports online are mixed, so it depends on the demo); if a demo has none, the video is simply silent for voices. It needs <b>Record audio</b> to be on. Hearing only your teammates is not offered: it needs player-slot numbers that I could not verify.</div>`,
+    actions: [{ label: 'Confirm', primary: true }],
+    onOpen: mm => {
+      const sync = () => $$('.crow', mm.body).forEach(r => r.classList.toggle('on', !!get(S, r.dataset.en)));
+      const labels = () => { $('#el-sky', mm.body).textContent = skyName(S.style.sky); $('#el-kf', mm.body).textContent = S.style.elements.killfeed.look_on ? 'Customized' : 'Default'; };
+      wire(mm.body, k => { if (/\.(on|tint|color_on)$/.test(k)) sync(); });
+      sync(); labels();
+      $('#el-sky', mm.body).onclick = () => skyDialog(labels);
+      $('#el-kf', mm.body).onclick = () => killfeedDialog(labels);
+    },
+  });
+}
+
+const PARTICLES = [['none', 'Not selected'], ['snow', 'Snow'], ['blizzard', 'Blizzard'], ['rain', 'Rain'], ['embers', 'Embers'], ['dust', 'Dust motes']];
+function environmentName(w) {
+  if (!w) return 'Off';
+  const bits = [w.particles && w.particles !== 'none' ? PARTICLES.find(p => p[0] === w.particles)?.[1] : null, w.lightning?.on ? 'lightning' : null, w.fog?.on ? 'fog' : null].filter(Boolean);
+  return bits.length ? bits.join(', ') : 'Off';
+}
+// snow / rain / fog / lightning drawn over the video by this app (weather.py), shown live on a map picture
+function environmentDialog() {
+  let req = 0, timer, root, maps = [];
+  const sl = (k, label, a, b) => `<div class="s"><span>${label}</span><input type="range" data-k="style.weather.${k}" min="${a}" max="${b}"><output></output></div>`;
+  const m = modal({
+    title: 'Environment', wide: true, onClose: () => { persist(); S.tab === 'gen' && renderGenerator(); },
+    body: `<div class="color-grid"><div><div class="pic"><img id="en-img" alt="preview"></div>
+        <label class="field" style="margin-top:8px">Preview map<select id="en-map"></select></label>
+        <label class="field" style="margin-top:8px">Moment (s)<div class="slider"><input type="range" id="en-t" min="0" max="40" value="4"><output>4</output></div></label>
+        <div class="note info" style="margin-top:10px;font-size:11.5px">This effect is drawn over the finished video by cs-clipper Studio. It is <b>not</b> inside CS2, so it also covers the HUD and does not hide behind walls. CS2 and HLAE have no documented way to add weather to a demo, and the DemoTools2 DLL has none either.</div></div>
+      <div><label class="field">Particles<select data-k="style.weather.particles">${PARTICLES.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
+        <div class="sliders" id="en-particles" style="margin-top:8px">${sl('amount', 'Amount', 0, 100)}${sl('speed', 'Speed', 5, 100)}${sl('size', 'Size', 0, 100)}${sl('wind', 'Wind (\u2190 \u2192)', -100, 100)}${sl('opacity', 'Opacity', 5, 100)}
+          <div class="s"><span>Colour</span><div class="row"><input type="color" id="en-col"><button class="btn sm ghost" id="en-col-off">Natural</button></div><output></output></div></div>
+        <div class="section-title" style="margin-top:16px">Lightning</div>
+        <label class="check"><input type="checkbox" data-k="style.weather.lightning.on"> Lightning flashes</label>
+        <div class="sliders">${sl('lightning.intensity', 'Intensity', 0, 100)}${sl('lightning.interval', 'Strike every (s)', 2, 60)}</div>
+        <div class="section-title" style="margin-top:16px">Fog</div>
+        <label class="check"><input type="checkbox" data-k="style.weather.fog.on"> Fog</label>
+        <div class="sliders">${sl('fog.density', 'Density', 0, 100)}<div class="s"><span>Colour</span><input type="color" data-k="style.weather.fog.color"><output></output></div></div>
+        <div class="row" style="margin-top:12px"><button class="btn sm" id="en-reset">Reset all</button></div></div></div>`,
+    actions: [{ label: 'Confirm', primary: true }],
+    onOpen: mm => {
+      root = mm.el;
+      const w = S.style.weather;
+      wire(mm.body, () => { sync(); schedule(); });
+      const col = $('#en-col', root); col.value = w.color || '#ffffff'; col.style.opacity = w.color ? 1 : .4;
+      col.oninput = () => { w.color = col.value; col.style.opacity = 1; persist(); schedule(); };
+      $('#en-col-off', root).onclick = () => { w.color = ''; col.style.opacity = .4; persist(); schedule(); };
+      const t = $('#en-t', root); t.oninput = () => { t.nextElementSibling.textContent = t.value; schedule(); };
+      $('#en-reset', root).onclick = () => { S.style.weather = clone(S.meta.defaults.weather); persist(); m.close(); environmentDialog(); };
+      const sync = () => $('#en-particles', root).style.opacity = w.particles === 'none' ? .4 : 1;
+      sync(); loadMaps();
+    },
+  });
+  async function loadMaps() {
+    try { maps = (await api('/api/maps')).maps; } catch { maps = []; }
+    if (S.previewSrc === undefined || S.previewSrc === null) S.previewSrc = (S.demo && mapUrl(S.demo)) || (maps[0] && maps[0].url) || '';
+    const sel = $('#en-map', root), cur = S.previewSrc;
+    sel.innerHTML = maps.map(x => `<option value="${esc(x.url)}">${esc(x.name.replace(/^(de|cs)_/, '').replace(/_/g, ' '))}${x.mine ? ' (yours)' : ''}</option>`).join('') + '<option value="">Sample scene (drawn)</option>';
+    sel.value = [...sel.options].some(o => o.value === cur) ? cur : '';
+    sel.onchange = () => { S.previewSrc = sel.value; schedule(); };
+    schedule();
+  }
+  function schedule() { clearTimeout(timer); timer = setTimeout(refresh, 200); }
+  async function refresh() {
+    const my = ++req;
+    try { const b = await api('/api/preview/weather', { weather: S.style.weather, source: S.previewSrc || null, t: +$('#en-t', root).value }); if (my === req) $('#en-img', root).src = URL.createObjectURL(b); } catch (e) { fail(e); }
+  }
+}
+
+function killfeedDialog(after) {
+  const E = 'style.elements.killfeed.';
+  modal({
+    title: 'Killfeed appearance', onClose: () => { persist(); after && after(); },
+    body: `<div class="note info" style="margin-bottom:14px">Uses HLAE's <span class="mono">mirv_deathmsg colors</span>. The "local" entry is the kill feed line of the player you are watching.</div>
+      <label class="check"><input type="checkbox" data-k="${E}look_on"><b>Customize the killfeed</b></label>
+      <div class="grid2" style="margin:12px 0 0 25px">
+        <label class="field">Border of the local entry<input type="color" data-k="${E}border"></label><span></span>
+        <label class="field">Background<input type="color" data-k="${E}background"></label>
+        <label class="field">Background opacity (%)<div class="slider"><input type="range" data-k="${E}background_alpha" min="0" max="100"><output></output></div></label>
+        <label class="field">Background of the local entry<input type="color" data-k="${E}local_background"></label>
+        <label class="field">Local opacity (%)<div class="slider"><input type="range" data-k="${E}local_alpha" min="0" max="100"><output></output></div></label></div>`,
+    actions: [{ label: 'Confirm', primary: true }], onOpen: mm => wire(mm.body),
+  });
+}
+
+function skyDialog(after) {
   const presets = S.meta.sky_presets || [];
   const isPreset = v => presets.some(p => p.material === v);
   modal({
-    title: 'Skybox', onClose: () => { persist(); S.tab === 'gen' && renderGenerator(); },
+    title: 'Custom sky', onClose: () => { persist(); after ? after() : (S.tab === 'gen' && renderGenerator()); },
     body: `<div class="note info" style="margin-bottom:14px">Uses HLAE's <span class="mono">mirv_sky</span> command, which changes the sky of the map while the demo plays. It is applied when the demo has loaded, so it only affects recordings, not CS2 itself.</div>
-      <label class="check"><input type="checkbox" data-k="style.sky.on"><b>Change the sky</b></label>
+      <label class="check"><input type="checkbox" data-k="style.sky.on"><b>Use a custom sky</b></label>
       <div style="margin:10px 0 0 25px">
         <label class="field">Sky
           <select id="sky-preset"><option value="">Map default</option>${presets.map(p => `<option value="${esc(p.material)}">${esc(p.name)}${p.verified ? '' : ' (path unverified)'}</option>`).join('')}<option value="__custom">Custom path...</option></select></label>
         <label class="field" id="sky-custom-row" style="display:none">Material path<input type="text" data-k="style.sky.material" placeholder="materials/skybox/cs_italy_s2_skybox_2.vmat_c"></label>
-        <div class="grid2" style="margin-top:10px">
-          <label class="field">Sky colour override<div class="row"><input type="color" id="sky-col"><button class="btn sm ghost" id="sky-col-off">None</button></div></label>
-          <label class="field">Clouds<select data-k="style.sky.clouds"><option value="default">Map default</option><option value="on">On</option><option value="off">Off</option></select></label>
-          <label class="field">Cloud colour<div class="row"><input type="color" id="cl-col"><button class="btn sm ghost" id="cl-col-off">None</button></div></label></div></div>
+        <label class="field" style="margin-top:10px">Clouds<select data-k="style.sky.clouds"><option value="default">Map default</option><option value="on">On</option><option value="off">Off</option></select></label></div>
+      <div class="muted" style="margin-top:10px;font-size:12px">Sky and cloud colours are in <b>In-game elements</b> (row "Change sky color").</div>
       <div class="muted" style="margin-top:14px;font-size:12px">Skies are looked up by file path inside CS2. Only the Italy path is confirmed in HLAE's documentation; the other presets follow the same folder pattern and may not match. If a preset does nothing, check the job's <b>Export diagnostics</b> (<span class="mono">console.log</span> shows what <span class="mono">mirv_sky</span> printed) and use a custom path. To browse the real names, open <span class="mono">pak01_dir.vpk</span> (in CS2's <span class="mono">game/csgo</span> folder) with Source2Viewer and look in <span class="mono">materials/skybox</span>. Your own HDRI sky: compile it as a material in the Workshop Tools and copy it to <span class="mono">HLAE\\resources\\AfxHookSource2\\cs2\\materials</span>.</div>`,
     actions: [{ label: 'Confirm', primary: true }],
     onOpen: mm => {
@@ -834,12 +1204,6 @@ function skyDialog() {
       const sync = () => { sel.value = !sk.material ? '' : isPreset(sk.material) ? sk.material : '__custom'; row.style.display = sel.value === '__custom' ? '' : 'none'; };
       sync();
       sel.onchange = () => { if (sel.value === '__custom') { row.style.display = ''; return; } sk.material = sel.value; if (sel.value) sk.on = true; $('[data-k="style.sky.on"]', mm.body).checked = sk.on; row.style.display = 'none'; };
-      const col = (id, off, key) => {
-        const c = $(id, mm.body); c.value = sk[key] || '#7aa7ff'; c.style.opacity = sk[key] ? 1 : .35;
-        c.oninput = () => { sk[key] = c.value; sk.on = true; c.style.opacity = 1; $('[data-k="style.sky.on"]', mm.body).checked = true; };
-        $(off, mm.body).onclick = () => { sk[key] = ''; c.style.opacity = .35; };
-      };
-      col('#sky-col', '#sky-col-off', 'color'); col('#cl-col', '#cl-col-off', 'cloud_color');
     },
   });
 }
@@ -1013,3 +1377,7 @@ async function boot() {
   } catch (e) { $('#main').innerHTML = `<div class="card" style="max-width:560px"><b>Could not start.</b><div class="muted">${esc(e.message)}</div></div>`; }
 }
 boot();
+// tell the app this window is open; it quits when the window goes away (and keeps running during a render)
+const alive = () => fetch('/api/alive').catch(() => {});
+alive(); setInterval(alive, 5000);
+addEventListener('pagehide', () => { try { navigator.sendBeacon('/api/bye', new Blob(['{}'], { type: 'application/json' })); } catch { } });

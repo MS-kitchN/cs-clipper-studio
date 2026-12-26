@@ -22,7 +22,7 @@ def main():
     cmd = [
         sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--name", NAME,
         "--add-data", f"{ROOT / 'web'}{sep}web", "--add-data", f"{ROOT / 'tests'}{sep}tests",
-        "--collect-all", "demoparser2", "--collect-all", "polars", "--collect-all", "pyarrow",
+        "--collect-all", "demoparser2", "--collect-all", "polars", "--collect-all", "pyarrow", "--collect-all", "cv2",
         "--copy-metadata", "demoparser2", "--copy-metadata", "polars", "--copy-metadata", "pyarrow",
         "--hidden-import", "tkinter", "--hidden-import", "tkinter.filedialog",
         "--exclude-module", "matplotlib", "--exclude-module", "scipy", "--exclude-module", "IPython",

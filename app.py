@@ -36,8 +36,10 @@ import paths
 import demo_loader
 import effects
 import input_overlay
+import weather
 import radar
 import recorder
+import skins
 
 HERE = paths.DATA_DIR
 mimetypes.add_type("image/webp", ".webp")
@@ -45,7 +47,7 @@ WEB = paths.RES_DIR / "web"
 STATE_FILE = HERE / "studio_state.json"
 QUEUE_FILE = HERE / "queue.json"
 PORT = 8765
-VERSION = "3.0"
+VERSION = "3.2"
 
 LOCK = threading.RLock()
 
@@ -231,6 +233,8 @@ class Queue:
         if not clips:
             raise RuntimeError("The sequence is empty - add some clips first.")
         tr = sel.get("tickrate", 64)
+        sel = {**sel, "players": [{"steamid": str(p.get("steamid", "")), "name": p.get("name", "")}
+                                  for p in demo.get("players", [])]}
         seconds = sum(c["end_tick"] - c["start_tick"] for c in clips) / tr
         n = run["record_fps"] // run["fps"]
         fps_text = f"{run['fps']} FPS" + (f" ({run['record_fps']} \u2192 {run['fps']} motion blur)" if n > 1 else "")
@@ -470,6 +474,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(get_demo(path.split("/")[3]))
             if path == "/api/ping":
                 return self._json({"ok": True, "app": "cs-clipper-studio"})
+            if path == "/api/alive":
+                PRESENCE["last"], PRESENCE["seen"] = time.time(), True
+                return self._json({"ok": True})
             return self._send(404, b"not found", "text/plain")
         except KeyError as e:
             return self._json({"error": str(e)}, 404)
@@ -523,6 +530,9 @@ class Handler(BaseHTTPRequestHandler):
         }
 
     def api_post(self, path: str, d: dict):
+        if path == "/api/bye":                                   # the window is closing
+            PRESENCE["bye"] = time.time()
+            return None
         if path == "/api/state":
             with LOCK:
                 cur = load_json(STATE_FILE, {})
@@ -564,6 +574,21 @@ class Handler(BaseHTTPRequestHandler):
                 f = (base / Path(rel).name)                  # name only: no folder tricks
                 src = str(f) if f.is_file() else None
             return effects.preview_png(recorder.full_style(d.get("style")), ff, source=src), "image/png"
+        if path == "/api/skins/preview":                         # the DemoTools2.cfg text a render of this demo would write
+            return {"text": skins.preview(d.get("skin") or {}, d.get("players") or [])}
+        if path == "/api/preview/weather":
+            from PIL import Image, ImageOps
+            src, W, H = d.get("source") or None, 960, 540
+            if src and src.startswith(("/web/assets/maps/", "/map_images/")):
+                base, rel = ((paths.RES_DIR / "web" / "assets" / "maps", src.split("/maps/", 1)[1]) if src.startswith("/web/")
+                             else (radar.MAP_IMAGES, src.split("/map_images/", 1)[1]))
+                f = base / Path(rel).name
+                src = str(f) if f.is_file() else None
+            im = (ImageOps.fit(Image.open(src).convert("RGB"), (W, H), Image.LANCZOS) if src else effects.sample_scene(W, H))
+            out = weather.preview_image(d.get("weather") or {}, im, float(d.get("t", 4.0)))
+            buf = io.BytesIO()
+            out.save(buf, "PNG")
+            return buf.getvalue(), "image/png"
         if path == "/api/preview/inputs":
             im = input_overlay.draw(set(d.get("pressed") or ["W", "A", "M1"]), d.get("inputs") or {}, 1080)
             buf = io.BytesIO()
@@ -647,6 +672,21 @@ def find_app_browser():
     return next((str(c) for c in cands if c.is_file()), None)
 
 
+# The window tells the server it is open ("alive" every few seconds) and when it closes ("bye").
+# The app quits when its window is gone. This replaces "wait for the browser process to exit", which is
+# unreliable: Edge/Chrome can hand the window to another process and exit at once (first start with a new
+# profile), which used to shut the server down under a window that was still open.
+PRESENCE = {"last": 0.0, "bye": 0.0, "seen": False}
+
+
+def window_gone(now: float, started: float) -> bool:
+    if PRESENCE["seen"]:
+        if PRESENCE["bye"] > PRESENCE["last"] and now - PRESENCE["bye"] > 4:      # closed, and no reload followed
+            return True
+        return now - PRESENCE["last"] > 180                                      # silent for 3 minutes
+    return now - started > 900                                                   # a window never connected
+
+
 def _already_running() -> int | None:
     """Port of another cs-clipper Studio that is already running, or None."""
     import urllib.request
@@ -688,6 +728,21 @@ def selftest() -> int:
         pandas.DataFrame({"a": [1]})
     except Exception as e:                           # noqa: BLE001
         problems.append(f"polars/pandas conversion: {e}")
+    try:                                             # the weather layer needs OpenCV inside the build
+        import weather
+        f = weather.Layer({"particles": "snow", "fog": {"on": True}}, 160, 90).frame(1.0)
+        if f.shape != (90, 160, 4):
+            problems.append("weather layer: wrong frame shape")
+    except Exception as e:                           # noqa: BLE001
+        problems.append(f"weather layer: {e}")
+    try:                                             # the skin picker needs its item list inside the build
+        import skins
+        c = skins.catalogue()
+        if len(c["weapons"]) < 60 or len(c["agents"]) < 60 or not skins.loadout_lines(
+                {"t": {"knife": {"def": 507, "paint": 38}}, "ct": {}}):
+            problems.append("skin item list: looks empty or broken")
+    except Exception as e:                           # noqa: BLE001
+        problems.append(f"skin item list: {e}")
     try:                                             # the -insecure lock must be intact in every build
         sys.path.insert(0, str(paths.RES_DIR))
         from tests import test_quiet, test_safety
@@ -699,7 +754,7 @@ def selftest() -> int:
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     port = httpd.server_address[1]
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    for url in ("/", "/web/app.js", "/web/assets/weapons/manifest.json", "/web/assets/radars/de_inferno.png",
+    for url in ("/", "/web/app.js", "/web/skins.js", "/web/assets/items.json", "/web/assets/weapons/manifest.json", "/web/assets/radars/de_inferno.png",
                 "/web/assets/maps/de_inferno.webp", "/api/state", "/api/maps"):
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{port}{url}", timeout=10) as r:
@@ -727,9 +782,7 @@ def main():
     other = _already_running()
     if other and "--no-window" not in sys.argv:
         print(f"Already running on port {other}; opening a window for it.")
-        proc = open_window(f"http://127.0.0.1:{other}/")
-        if proc:
-            proc.wait()
+        open_window(f"http://127.0.0.1:{other}/")
         return
     port = PORT
     while True:
@@ -745,19 +798,24 @@ def main():
     print(f"cs-clipper Studio is running at {url}")
     print("Close this window (or press Ctrl+C) to quit.")
 
-    proc = None
-    if "--no-window" not in sys.argv:
-        proc = open_window(url)
+    started = time.time()
+    if "--no-window" not in sys.argv and "--watch" not in sys.argv:
+        open_window(url)
     try:
-        if proc is not None:
-            proc.wait()
-            if QUEUE.running:
-                print("Window closed, but a render is still running - leaving it to finish. Press Ctrl+C to quit.")
-                while QUEUE.running:
-                    time.sleep(2)
-        else:
+        if "--no-window" in sys.argv:
             while True:
                 time.sleep(3600)
+        warned = False
+        while True:                                  # quit when the window is gone (but never during a render)
+            time.sleep(1)
+            if not window_gone(time.time(), started):
+                continue
+            if QUEUE.running:
+                if not warned:
+                    print("Window closed, but a render is still running - leaving it to finish.")
+                    warned = True
+                continue
+            break
     except KeyboardInterrupt:
         pass
     httpd.shutdown()

@@ -16,9 +16,19 @@ CORNERS = ("bottom-left", "bottom-right", "top-left", "top-right")
 
 
 def default_options() -> dict:
+    """Defaults = the 'rigid' look: thin crisp borders, square-ish keys, red when pressed."""
     return {
-        "on": False, "corner": "bottom-left", "scale": 100, "opacity": 92,
-        "color": "#e8467c", "show_mouse": True, "show_extra": True,   # extra = shift / ctrl / space row
+        "on": False, "corner": "bottom-left", "scale": 100, "opacity": 95,
+        "color": "#e5383b",                 # fill of a pressed key
+        "key_color": "#0d0d12",             # fill of a key that is not pressed
+        "key_opacity": 70,                  # how solid the idle key fill is (%)
+        "border_color": "#ffffff",          # outline of an idle key
+        "border_pressed": "#ffffff",        # outline of a pressed key
+        "border_width": 2,                  # px at 1080p (0 = no border)
+        "radius": 8,                        # corner rounding, % of the key size (0 = square, 50 = round)
+        "text_color": "#ffffff",
+        "mouse_shape": "capsule",           # capsule | block | gaming
+        "show_mouse": True, "show_extra": True,   # extra = shift / ctrl / space row
         "label_size": 100,
     }
 
@@ -48,16 +58,23 @@ def _hex(c: str):
 
 def draw(pressed: set, opts: dict, video_height: int = 1080):
     """RGBA image of the overlay for a set of pressed keys, sized for a video of `video_height`."""
-    from PIL import Image, ImageDraw
+    import math
+    from PIL import Image, ImageChops, ImageDraw
 
     o = {**default_options(), **(opts or {})}
-    unit = max(24, int(round(52 * (video_height / 1080) * float(o["scale"]) / 100.0)))
+    k = (video_height / 1080) * float(o["scale"]) / 100.0
+    unit = max(24, int(round(52 * k)))
     gap = max(3, unit // 9)
     SS = 3                                                          # supersampling for smooth corners
     u, g = unit * SS, gap * SS
-    rad = u // 6
+    rad = int(u * max(0.0, min(50.0, float(o["radius"]))) / 100.0)
+    bw = int(round(float(o["border_width"]) * k * SS)) if float(o["border_width"]) > 0 else 0
+    bw = max(SS, bw) if float(o["border_width"]) > 0 else 0
     accent = _hex(o["color"])
+    idle = _hex(o["key_color"])
+    b_idle, b_on, txt = _hex(o["border_color"]), _hex(o["border_pressed"]), _hex(o["text_color"])
     alpha = int(255 * max(0.1, min(1.0, float(o["opacity"]) / 100.0)))
+    idle_a = int(alpha * max(0.0, min(1.0, float(o["key_opacity"]) / 100.0)))
     font = _font(int(u * 0.42 * float(o["label_size"]) / 100))
     small = _font(int(u * 0.26 * float(o["label_size"]) / 100))
 
@@ -66,17 +83,27 @@ def draw(pressed: set, opts: dict, video_height: int = 1080):
     width = cluster_w + (g * 3 + mouse_w if o["show_mouse"] else 0)
     rows = 2 + (1 if o["show_extra"] else 0)
     height = rows * u + (rows - 1) * g
-    im = Image.new("RGBA", (width + 2, height + 2), (0, 0, 0, 0))
+    pad = bw                                                        # room so the outer border is not clipped
+    im = Image.new("RGBA", (width + 2 * pad + 2, height + 2 * pad + 2), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
 
+    def fill_for(on):
+        return (*accent, alpha) if on else (*idle, idle_a)
+
+    def line_for(on):
+        return (*(b_on if on else b_idle), alpha)
+
+    def shape(x, y, w, h, r, on):
+        x, y = x + pad, y + pad
+        d.rounded_rectangle([x, y, x + w, y + h], r, fill=fill_for(on),
+                            outline=line_for(on) if bw else None, width=bw or 1)
+
     def key(x, y, w, h, label, on, f=font):
-        fill = (*accent, alpha) if on else (14, 14, 20, int(alpha * 0.62))
-        line = (255, 255, 255, int(alpha * (0.95 if on else 0.55)))
-        d.rounded_rectangle([x, y, x + w, y + h], rad, fill=fill, outline=line, width=max(2, SS))
+        shape(x, y, w, h, rad, on)
         tw = d.textlength(label, font=f)
         th = f.size if hasattr(f, "size") else u * 0.4
-        d.text((x + (w - tw) / 2, y + (h - th) / 2 - th * 0.08), label, font=f,
-               fill=(255, 255, 255, alpha if on else int(alpha * 0.9)))
+        d.text((x + pad + (w - tw) / 2, y + pad + (h - th) / 2 - th * 0.08), label, font=f,
+               fill=(*txt, alpha if on else int(alpha * 0.9)))
 
     key(u + g, 0, u, u, "W", "W" in pressed)
     key(0, u + g, u, u, "A", "A" in pressed)
@@ -90,42 +117,48 @@ def draw(pressed: set, opts: dict, video_height: int = 1080):
         key(2 * (w3 + g), y, w3, u, "JUMP", "SPACE" in pressed, small)
 
     if o["show_mouse"]:
-        import math
-        from PIL import ImageChops
-        mx, my = cluster_w + g * 3, 0
+        mx, my = cluster_w + g * 3 + pad, pad
         mh = int(u * 2 + g)
-        body = (14, 14, 20, int(alpha * 0.62))
-        outline = (255, 255, 255, int(alpha * 0.55))
-        # a gaming-mouse outline: squarish, narrower at the front (top) and wider at the back
-        n, taper, pts = 3.1, 0.13, []
-        a, b, cx, cy = mouse_w / 2, mh / 2, mx + mouse_w / 2, my + mh / 2
-        for k in range(200):
-            th = 2 * math.pi * k / 200
-            c, sn = math.cos(th), math.sin(th)
-            px = a * math.copysign(abs(c) ** (2 / n), c)
-            py = b * math.copysign(abs(sn) ** (2 / n), sn)
-            px *= (1 - taper) + taper * ((py / b + 1) / 2)
-            pts.append((cx + px, cy + py))
-        d.polygon(pts, fill=body, outline=outline, width=max(2, SS))
+        line = (*b_idle, alpha)
+        shape_kind = o["mouse_shape"]
+        # the body: a path (polygon) so one mask can be used for the pressed-button fill
+        if shape_kind == "gaming":
+            n, taper, pts = 3.1, 0.13, []
+            a, b, cx, cy = mouse_w / 2, mh / 2, mx + mouse_w / 2, my + mh / 2
+            for i in range(200):
+                th = 2 * math.pi * i / 200
+                c, sn = math.cos(th), math.sin(th)
+                px = a * math.copysign(abs(c) ** (2 / n), c)
+                py = b * math.copysign(abs(sn) ** (2 / n), sn)
+                px *= (1 - taper) + taper * ((py / b + 1) / 2)
+                pts.append((cx + px, cy + py))
+            d.polygon(pts, fill=(*idle, idle_a))
+            body_mask = Image.new("L", im.size, 0)
+            ImageDraw.Draw(body_mask).polygon(pts, fill=255)
+        else:
+            r = mouse_w // 2 if shape_kind == "capsule" else rad
+            d.rounded_rectangle([mx, my, mx + mouse_w, my + mh], r, fill=(*idle, idle_a))
+            body_mask = Image.new("L", im.size, 0)
+            ImageDraw.Draw(body_mask).rounded_rectangle([mx, my, mx + mouse_w, my + mh], r, fill=255)
         half, btn_h = mouse_w // 2, int(mh * 0.42)
-        shape = Image.new("L", im.size, 0)
-        ImageDraw.Draw(shape).polygon(pts, fill=255)
         for side, name in ((0, "M1"), (1, "M2")):
             if name in pressed:
                 clip = Image.new("L", im.size, 0)
-                ImageDraw.Draw(clip).rectangle(
-                    [mx + side * half + (SS * 2 if side else 0), my, mx + (side + 1) * half - (0 if side else SS * 2), my + btn_h], fill=255)
-                region = ImageChops.multiply(shape, clip)
-                im.paste(Image.new("RGBA", im.size, (*accent, alpha)), (0, 0), region)
+                ImageDraw.Draw(clip).rectangle([mx + side * half, my, mx + (side + 1) * half, my + btn_h], fill=255)
+                im.paste(Image.new("RGBA", im.size, (*accent, alpha)), (0, 0), ImageChops.multiply(body_mask, clip))
                 d = ImageDraw.Draw(im)
-        d.polygon(pts, outline=outline, width=max(2, SS))                  # redraw the outline over any fill
-        d.line([mx + half, my + SS * 2, mx + half, my + btn_h], fill=outline, width=max(2, SS))
-        # the two button fronts end in a curved edge, then the palm area
-        arc = [(mx + SS * 3 + (mouse_w - SS * 6) * t / 40, my + btn_h + math.sin(math.pi * t / 40) * -u * 0.06) for t in range(41)]
-        d.line(arc, fill=outline, width=max(2, SS))
+        if bw:
+            lw = max(1, bw)
+            # outline of the body, the split between the two buttons and the line under them
+            if shape_kind == "gaming":
+                d.line(pts + [pts[0]], fill=line, width=lw, joint="curve")
+            else:
+                d.rounded_rectangle([mx, my, mx + mouse_w, my + mh], r, outline=line, width=lw)
+            d.line([mx + half, my + lw, mx + half, my + btn_h], fill=line, width=lw)
+            d.line([mx + lw, my + btn_h, mx + mouse_w - lw, my + btn_h], fill=line, width=lw)
         ww, wh = int(u * 0.17), int(btn_h * 0.5)                          # scroll wheel
         d.rounded_rectangle([mx + half - ww // 2, my + int(btn_h * 0.16), mx + half + ww // 2, my + int(btn_h * 0.16) + wh],
-                            ww // 2.2, fill=(255, 255, 255, int(alpha * 0.45)), outline=outline, width=max(1, SS // 2))
+                            ww // 2.2, fill=(*b_idle, int(alpha * 0.55)), outline=line if bw else None, width=max(1, SS // 2))
     return im.resize((max(1, im.width // SS), max(1, im.height // SS)), Image.LANCZOS)
 
 

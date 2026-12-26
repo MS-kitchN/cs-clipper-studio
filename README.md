@@ -1,6 +1,6 @@
 # cs-clipper Studio
 
-**You should not have to pay for nice looking clips,** Open a demo, tick the kills you want, and the app plays it back in CS2 through [HLAE](https://www.advancedfx.org/), records at up to 4K / 60+ fps and joins the clips with FFmpeg. Everything runs on your own PC. Nothing is uploaded.
+**Turn Counter-Strike 2 demos into first-person highlight videos.** Open a demo, tick the kills you want, and the app plays it back in CS2 through [HLAE](https://www.advancedfx.org/), records at up to 4K / 60+ fps and joins the clips with FFmpeg. Everything runs on your own PC. Nothing is uploaded.
 
 [![Build Windows app](https://github.com/MS-kitchN/cs-clipper-studio/actions/workflows/build.yml/badge.svg)](https://github.com/MS-kitchN/cs-clipper-studio/actions/workflows/build.yml)
 [**Download the latest release**](https://github.com/MS-kitchN/cs-clipper-studio/releases/latest)
@@ -26,9 +26,10 @@
 | Python | **No** | Built into the app |
 | A GPU that can run CS2 at your target resolution | Yes | 4K recording is demanding; start with 1080p to test |
 | Free disk space | Yes | Raw takes are large. Keep tens of GB free for long 4K jobs |
-| Internet | Optional | Only for player profile pictures (public Steam profiles) |
+| Internet | Optional | Only for player profile pictures (public Steam profiles) and the item pictures in the skin picker |
+| **[DemoTools2.dll](https://github.com/janglijoshi/DemoTools2/releases)** | **Only for the skin changer**, separate download | **Required for skins to work.** Without it the skin picker does nothing. Download `DemoTools2.dll` from the Releases page of [janglijoshi/DemoTools2](https://github.com/janglijoshi/DemoTools2) (free, MIT), put it in a folder of its own and choose it in the skin changer dialog. Everything else in this app works without it |
 
-HLAE is not bundled on purpose: it must match the current CS2 version, and you should get it from its official source.
+HLAE is not bundled on purpose: it must match the current CS2 version, and you should get it from its official source. The same goes for DemoTools2.dll: it is someone else's software, it is not included in this app, and a DLL runs inside the game with full access, so only download it from its author's page. This app always starts CS2 with `-insecure`, which DemoTools2 also requires.
 
 ## Install
 
@@ -54,7 +55,14 @@ Tip: do a short test first with **Settings, Run HUD test**.
 - Radar of the kills using the real CS2 radars. Maps with two floors (Nuke, Vertigo, Train) show both with an Upper / Lower switch
 - **Live-player HUD** (health, ammo, money) through HLAE's `mirv_pov`
 - Custom **skybox** (HLAE `mirv_sky`), **Stretch 4:3** rendering (CS2 draws 4:3, e.g. 1440x1080, and the video is stretched to 16:9), colour correction with a live preview on real map pictures, motion blur, depth of field, film grain, vignette
-- **Input overlay** (keyboard keys and mouse buttons) drawn from the demo data
+- **Sequence editor**: a timeline per round with draggable clip blocks (move, trim by the edges), kill markers that show which kills are inside each clip, exact start/end steppers, reorderable video order, undo/redo (Ctrl+Z / Ctrl+Y) and a confirmation for every change
+- **Crossfades are safe**: with a crossfade on, every clip is recorded a little longer on both sides, so kills near a clip edge are not lost in the blend
+- **In-game elements** (like the reference tools): change the sky and cloud colours, killfeed colours and look, smoke, grenade-trail and team-marker colours, and reduce the flashbang effect. Every row is off until ticked
+- **X-Ray**: CS2's spectator outline through walls, recolourable per team. (CS2 and HLAE offer no solid-fill or skeleton X-ray, so none is faked)
+- **Player voices**: plays the voice chat if the demo contains it (needs *Record audio*)
+- **Environment**: falling snow, blizzard, rain, embers or dust motes, plus fog and lightning flashes, with a live preview on map pictures. These are drawn over the finished video by the app itself (they also cover the HUD and do not hide behind walls)
+- **Skin changer**: pick knife, gloves, agents and gun finishes (wear, pattern, StatTrak, name tag) per player in the app. It writes them into the free DemoTools2 DLL's config before each render, so you never open its menu (the DLL is not included, you download it yourself)
+- **Input overlay** (keyboard keys and mouse buttons) drawn from the demo data, with presets and custom colours, border thickness, corner rounding and mouse shape
 - Render queue with progress, per-job diagnostics export, music and transitions
 - Dark and light themes
 
@@ -76,7 +84,7 @@ Since the source is open, anyone can edit their own copy. The guarantee covers t
 - **Live HUD needs one CS2 session per player.** A job with kills from three players starts CS2 three times.
 - **Radar calibration** was verified against real demos on Inferno; other maps use published values and are checked automatically against the demo (a generated radar is used if one doesn't fit). Overpass, Vertigo and a few maps have no map picture, so they use a generated card.
 - **Skybox presets:** only the Italy sky path is confirmed in HLAE's documentation. Other presets may need a custom path (see the Skybox dialog).
-- **No skin changer.** Demos already contain the skins players actually had. *Custom DLL (advanced)* can load a DLL of your own into CS2 with HLAE, but a DLL runs inside the game with full access: only use files you built or fully trust.
+- **Skins** are done by DemoTools2, a third-party DLL that is not included. This app only chooses the skins and writes DemoTools2's config file (`DemoTools2.cfg`, next to the DLL, original backed up) before CS2 starts; the file format was taken from the DLL's own documentation text, and I could not run the DLL itself. If a skin does not show, read `DemoTools2.log` next to the DLL, and try *Allow models nobody in the demo has* off/on. Picking a knife, glove or agent model that nobody in the demo has is the least reliable part of DemoTools2 and can crash CS2 on some demo versions. A DLL runs inside the game with full access, so only use files you trust.
 - **Steam avatars** come from public Steam profiles (demos only hold Steam IDs). Private profiles or no internet show initials instead. Can be switched off in Settings.
 - Windows only.
 
@@ -84,6 +92,7 @@ Since the source is open, anyone can edit their own copy. The guarantee covers t
 
 - **Something went wrong in a job:** open the job card and press **Export diagnostics**. The zip holds the job log, settings and CS2 console log. It contains file paths (which may include your Windows username), so look through it before posting it publicly.
 - **"CS2 never appeared" / HLAE not found:** check the paths in Settings and that Steam is running.
+- **Skins do not appear:** the skin changer needs `DemoTools2.dll` (see *What you need*), chosen in the dialog and *Use these skins in renders* ticked. Then check `DemoTools2.log` next to the DLL.
 - **No video / empty job:** make sure CS2 was not already open before you pressed Start.
 - The app's own log is `app.log` in `%LOCALAPPDATA%\cs-clipper-studio`.
 
@@ -108,6 +117,8 @@ The `.github/workflows/build.yml` workflow builds the exe on a Windows runner. R
 | Effects, input overlay | `effects.py`, `input_overlay.py` |
 
 ## Credits and legal
+
+- Skins: [DemoTools2](https://github.com/janglijoshi/DemoTools2) by janglijoshi (MIT). It is not bundled; you download and load it yourself.
 
 - Built on [HLAE](https://www.advancedfx.org/) (Half-Life Advanced Effects), [demoparser2](https://github.com/LaihoE/demoparser) and [FFmpeg](https://ffmpeg.org/).
 - Source code: [MIT License](LICENSE).

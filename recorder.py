@@ -33,6 +33,8 @@ from pathlib import Path
 import quiet  # noqa: F401  (no flashing console windows on Windows)
 import effects
 import input_overlay
+import skins
+import weather
 
 import paths
 
@@ -106,11 +108,28 @@ DEFAULT_STYLE = {
     "grade": effects.default_grade(),
     "camera": effects.default_camera(),
     "inputs": input_overlay.default_options(),
+    "weather": weather.default_options(),      # screen-space snow / rain / fog / lightning (weather.py)
     "reshade": {"on": False},
-    "skin": {"on": False},
+    # skin picker (skins.py): loadouts written into DemoTools2.cfg before CS2 starts.
+    # players = {steamid: {"name", "loadout"}}, everyone = loadout for players without their own, presets = {name: loadout}
+    "skin": {"on": False, "any_model": True, "players": {}, "everyone": None, "presets": {}},
     # sky via HLAE's mirv_sky (CS2): material = path of a sky .vmat_c, color = RGBA override,
     # clouds = "default" | "on" | "off", cloud_color = RGB override (hex strings like "#aabbcc" or "")
-    "sky": {"on": False, "material": "", "color": "", "clouds": "default", "cloud_color": ""},
+    # "on" = custom sky material + clouds on/off, "tint" = the colour overrides
+    "sky": {"on": False, "tint": False, "material": "", "color": "#7aa7ff", "clouds": "default", "cloud_color": "#ffffff"},
+    # in-game elements (HLAE mirv_colors / mirv_deathmsg / mirv_noflash); every group is off until ticked
+    "elements": {
+        "killfeed": {"on": False, "t": "#e8a33d", "ct": "#5d9cec",
+                     "look_on": False, "border": "#ffd23f", "background": "#000000", "background_alpha": 60,
+                     "local_background": "#000000", "local_alpha": 75},
+        "smoke": {"on": False, "t": "#e8a33d", "ct": "#5d9cec"},
+        "trails": {"on": False, "t": "#e8a33d", "ct": "#5d9cec", "width": 0},
+        "teamid": {"on": False, "t": "#e8a33d", "ct": "#5d9cec"},
+        "flash": {"on": False, "strength": 100},          # % of the flashbang effect that is removed
+    },
+    # X-ray = CS2's own spectator outline (spec_show_xray). mode: "off" | "outline"
+    "xray": {"mode": "off", "color_on": False, "t": "#ff5a4f", "ct": "#4fa8ff", "hide_smoke": False},
+    "voices": False,                 # hear players in demos that contain voice data
     "extra_cmds": "",
 }
 
@@ -142,21 +161,97 @@ def _rgb(hexstr: str):
 def sky_commands(style: dict) -> list[str]:
     """HLAE mirv_sky commands for the style (empty if the sky is left alone). Must run after the map has loaded."""
     sk = (style or {}).get("sky") or {}
-    if not sk.get("on"):
-        return []
     cmds = []
-    mat = str(sk.get("material", "")).strip()
-    if mat and _SKY_PATH.match(mat):
-        cmds.append(f"mirv_sky material {mat}")
-    col = _rgb(sk.get("color"))
-    if col:
-        cmds.append(f"mirv_sky color {col[0]} {col[1]} {col[2]} 255")
-    if sk.get("clouds") in ("on", "off"):
-        cmds.append(f"mirv_sky clouds draw {1 if sk['clouds'] == 'on' else 0}")
-    cc = _rgb(sk.get("cloud_color"))
-    if cc:
-        cmds.append(f"mirv_sky clouds color {cc[0]} {cc[1]} {cc[2]}")
+    if sk.get("on"):
+        mat = str(sk.get("material", "")).strip()
+        if mat and _SKY_PATH.match(mat):
+            cmds.append(f"mirv_sky material {mat}")
+        if sk.get("clouds") in ("on", "off"):
+            cmds.append(f"mirv_sky clouds draw {1 if sk['clouds'] == 'on' else 0}")
+    if sk.get("tint"):
+        col = _rgb(sk.get("color"))
+        if col:
+            cmds.append(f"mirv_sky color {col[0]} {col[1]} {col[2]} 255")
+        cc = _rgb(sk.get("cloud_color"))
+        if cc:
+            cmds.append(f"mirv_sky clouds color {cc[0]} {cc[1]} {cc[2]}")
     return cmds
+
+
+def _col(hexstr, alpha=255, rgb_only=False):
+    c = _rgb(hexstr)
+    if not c:
+        return None
+    return f"{c[0]} {c[1]} {c[2]}" + ("" if rgb_only else f" {int(max(0, min(255, alpha)))}")
+
+
+def element_commands(style: dict) -> list[str]:
+    """
+    Console commands for the in-game elements (colours of the killfeed, smoke, grenade trails, team-id marks, X-ray
+    outline, flash strength). All are HLAE commands documented on the advancedfx wiki (mirv_colors, mirv_deathmsg,
+    mirv_glow, mirv_noflash) except spec_show_xray, which is CS2's own spectator command. Empty = nothing changed.
+    """
+    el = (style or {}).get("elements") or {}
+    out: list[str] = []
+
+    kf = el.get("killfeed") or {}
+    if kf.get("on"):
+        for side in ("t", "ct"):
+            c = _col(kf.get(side))
+            if c:
+                out.append(f"mirv_deathmsg colors {side} {c}")
+    if kf.get("look_on"):
+        for key, name, alpha in (("border", "border", 255),
+                                 ("background", "background", round(float(kf.get("background_alpha", 60)) * 2.55)),
+                                 ("local_background", "backgroundLocal", round(float(kf.get("local_alpha", 75)) * 2.55))):
+            c = _col(kf.get(key), alpha)
+            if c:
+                out.append(f"mirv_deathmsg colors {name} {c}")
+
+    sm = el.get("smoke") or {}
+    if sm.get("on"):
+        for side in ("t", "ct"):
+            c = _col(sm.get(side), rgb_only=True)       # smokes accept RGB only
+            if c:
+                out.append(f"mirv_colors smokes {side} {c}")
+
+    tr = el.get("trails") or {}
+    if tr.get("on"):
+        for side in ("t", "ct"):
+            c = _col(tr.get(side))
+            if c:
+                out.append(f"mirv_colors trails {side} {c}")
+        w = float(tr.get("width") or 0)
+        if w > 0:
+            out.append(f"mirv_colors trails width {w:g}")
+
+    ti = el.get("teamid") or {}
+    if ti.get("on"):
+        for side in ("t", "ct"):
+            c = _col(ti.get(side))
+            if c:
+                out.append(f"mirv_colors teamid {side} {c}")
+
+    fl = el.get("flash") or {}
+    if fl.get("on"):
+        out.append(f"mirv_noflash {max(0.0, min(1.0, float(fl.get('strength', 100)) / 100.0)):g}")
+    return out
+
+
+def xray_commands(style: dict) -> list[str]:
+    """X-ray outline. These are re-sent for every clip because glow colours refresh when the spectated player changes."""
+    xr = (style or {}).get("xray") or {}
+    if xr.get("mode") != "outline":
+        return []
+    out = ["spec_show_xray 1"]
+    if xr.get("color_on"):
+        for side in ("t", "ct"):
+            c = _col(xr.get(side))
+            if c:
+                out.append(f"mirv_colors glow {side} {c}")
+    if xr.get("hide_smoke"):
+        out += ["mirv_glow projectiles smokes T 0", "mirv_glow projectiles smokes CT 0"]
+    return out
 
 
 def full_style(style: dict | None) -> dict:
@@ -189,7 +284,7 @@ def make_run(cfg: dict, style: dict | None) -> dict:
         "record_audio": st["record_audio"], "preroll_seconds": float(st["preroll_seconds"]),
         "transition": st["transition"], "transition_seconds": float(st["transition_seconds"]),
         "music_path": st["music_path"], "music_volume": float(st["music_volume"]),
-        "quit_when_done": st["close_cs2"],
+        "quit_when_done": st["close_cs2"], "concat": st.get("concat", True),
     })
     n = effects.blur_factor(st, run["fps"])
     run["record_fps"] = run["fps"] * n
@@ -296,16 +391,35 @@ def check_setup(cfg: dict) -> dict:
 
 # ------------------------------------------------------------ cfg building
 
-def prepare_clips(clips: list[dict], tickrate: int, preroll_s: float):
+def fade_pad_seconds(run_cfg: dict) -> float:
+    """Extra footage added to both ends of every clip when clips are joined with crossfades."""
+    if run_cfg.get("transition") == "fade" and run_cfg.get("concat", True):
+        return max(0.0, float(run_cfg.get("transition_seconds", 0.0)))
+    return 0.0
+
+
+def prepare_clips(clips: list[dict], tickrate: int, preroll_s: float, fade_pad_s: float = 0.0):
     """
     Return (clips in recording order, warnings).
     Recording order = ascending demo ticks (the game can only skip forward cheaply).
     Each clip gets a pre-roll; clips that overlap an earlier one get trimmed.
+
+    fade_pad_s: a crossfade blends the last/first `transition_seconds` of two neighbouring clips,
+    which would half-hide a kill sitting at the edge of a clip. Recording that much extra at both
+    ends keeps everything you chose clear of the blend.
     """
     preroll = int(preroll_s * tickrate)
+    pad = int(round(fade_pad_s * tickrate))
     warnings = []
     out: list[dict] = []
-    for c in sorted((dict(c) for c in clips), key=lambda c: c["start_tick"]):
+    ordered = []
+    for c in clips:
+        c = dict(c)
+        if pad:
+            c["start_tick"] = max(1, int(c["start_tick"]) - pad)
+            c["end_tick"] = int(c["end_tick"]) + pad
+        ordered.append(c)
+    for c in sorted(ordered, key=lambda c: c["start_tick"]):
         if out:
             prev_end = out[-1]["end_tick"]
             if c["start_tick"] - preroll < prev_end + 6:
@@ -414,6 +528,13 @@ def build_cfg(sel: dict, cfg: dict, clips: list[dict], out_dir: Path, pass_no: i
         for t in (2, 12):
             add(f'mirv_cmd addAtTick {t} "{line}"')
 
+    elems = element_commands(style)
+    xray = xray_commands(style)
+    if elems or xray:
+        add("// ---- in-game elements and X-ray (HLAE mirv_colors / mirv_deathmsg / mirv_noflash, CS2 spec_show_xray) ----")
+        line = "; ".join(elems + xray + ["echo [cs-clipper] elements applied"])
+        for t in (2, 12):
+            add(f'mirv_cmd addAtTick {t} "{line}"')
     prev_end = 0
     for i, c in enumerate(clips):
         jump = max(c["start_tick"] - preroll, 5, prev_end + 4 if prev_end else 5)
@@ -428,6 +549,8 @@ def build_cfg(sel: dict, cfg: dict, clips: list[dict], out_dir: Path, pass_no: i
                 add(f'mirv_cmd addAtTick {jump + 6} "demoui"')
         for retry in (0, 8, 16):                # repeat in case the game re-targets the camera
             add(f'mirv_cmd addAtTick {setup + retry} "{spec}"')
+        if xray:                                # glow colours refresh when the spectated player changes
+            add(f'mirv_cmd addAtTick {setup + 20} "{"; ".join(xray)}"')
         add(f'mirv_cmd addAtTick {start} "mirv_streams record start"')
         add(f'mirv_cmd addAtTick {c["end_tick"]} "mirv_streams record end"')
         prev_end = c["end_tick"]
@@ -438,6 +561,10 @@ def build_cfg(sel: dict, cfg: dict, clips: list[dict], out_dir: Path, pass_no: i
             add(f'mirv_cmd addAtTick {prev_end + 64} "quit"')
     add("")
     add("// ---- go ----")
+    if style.get("voices"):
+        add("// player voices: CS2 only plays them when these are set BEFORE the demo loads (-1 = every player slot)")
+        add("tv_listen_voice_indices -1")
+        add("tv_listen_voice_indices_h -1")
     pov = pov_for(clips[0])
     if pov:
         add("// the live-player HUD must be chosen BEFORE the demo loads (HLAE: mirv_pov)")
@@ -697,14 +824,14 @@ def add_music(ffmpeg: str, video: Path, cfg: dict, log):
 
 
 def encode_take(ffmpeg: str, video: Path, audio: Path | None, out: Path, run_cfg: dict,
-                clip: dict | None, button_states: dict | None, work: Path, log):
+                clip: dict | None, button_states: dict | None, work: Path, log, weather_file: Path | None = None):
     """One recorded take -> one finished clip (audio muxed, effects applied)."""
     st = run_cfg["style"]
     W, H, fps = run_cfg["width"], run_cfg["height"], run_cfg["fps"]
     opts = {**input_overlay.default_options(), **(st.get("inputs") or {})}
     use_inputs = bool(opts["on"] and clip and button_states is not None)
     has_fx = (effects.stretch_on(st) or effects.blur_factor(st, fps) > 1 or effects.grade_filters(st)
-              or effects.dof_params(st)[0] or use_inputs)
+              or effects.dof_params(st)[0] or use_inputs or weather_file)
     if not has_fx:                                   # nothing to apply: just add the audio
         cmd = [ffmpeg, "-y", "-i", str(video)]
         if audio:
@@ -726,6 +853,11 @@ def encode_take(ffmpeg: str, video: Path, audio: Path | None, out: Path, run_cfg
         cmd += ["-loop", "1", "-framerate", str(fps), "-i", str(mask)]
         mask_idx, idx = idx, idx + 1
 
+    weather_idx = None
+    if weather_file:
+        cmd += ["-i", str(weather_file)]
+        weather_idx, idx = idx, idx + 1
+
     ow = oh = 0
     if use_inputs:
         ow, oh = input_overlay.overlay_size(opts, H)
@@ -734,7 +866,7 @@ def encode_take(ffmpeg: str, video: Path, audio: Path | None, out: Path, run_cfg
 
     graph, label = effects.build_filter_graph(
         st, W, H, fps, mask_index=mask_idx, overlay_index=overlay_idx,
-        overlay_xy=input_overlay.overlay_xy_expr(opts["corner"]),
+        overlay_xy=input_overlay.overlay_xy_expr(opts["corner"]), weather_index=weather_idx,
     )
     cmd += ["-filter_complex", graph, "-map", label]
     if audio:
@@ -819,6 +951,21 @@ def finalize(out_dir: Path, cfg: dict, log=print, progress=None) -> Path | None:
                 wanted.append((c["steamid"], a, int(c["end_tick"]) + 2))
         button_states = input_overlay.read_button_states(demo, wanted) if wanted else {}
 
+    weather_file = None
+    if run_cfg["post"] and weather.active(st.get("weather")):
+        longest = 0.0
+        for take in takes:
+            v = next(iter(sorted([*take.glob("*.mp4"), *take.glob("*.mov")])), None)
+            if v:
+                longest = max(longest, probe_duration(ffmpeg, v))
+        if longest:
+            say(0.03, "Drawing the weather layer")
+            lh = min(int(run_cfg["height"]), 1080)                          # drawn at up to 1080p, scaled up when laid over the clips
+            lw = int(round(run_cfg["width"] * lh / run_cfg["height"] / 2)) * 2
+            weather_file = work / "weather.mkv"
+            log(f"Drawing the weather layer ({lw}x{lh}, {longest:.0f}s) ...")
+            weather.write_layer(ffmpeg, weather_file, st["weather"], lw, lh, min(60, int(run_cfg["fps"])), longest + 1)
+
     final_dir = out_dir / "clips"
     final_dir.mkdir(exist_ok=True)
     by_id: dict[str, Path] = {}
@@ -833,7 +980,7 @@ def finalize(out_dir: Path, cfg: dict, log=print, progress=None) -> Path | None:
         label = re.sub(r"[^a-z0-9]+", "-", names.get(cid, "").lower()).strip("-")
         out = final_dir / f"clip_{i + 1:02d}{'_' + label if label else ''}.mp4"
         say(0.05 + 0.8 * i / len(takes), f"Encoding clip {i + 1} of {len(takes)}")
-        encode_take(ffmpeg, video, audio, out, run_cfg, clip_meta.get(cid), button_states, work, log)
+        encode_take(ffmpeg, video, audio, out, run_cfg, clip_meta.get(cid), button_states, work, log, weather_file)
         by_id[cid] = out
         produced.append(out)
         log(f"  {out.name}")
@@ -883,6 +1030,10 @@ def read_console_log(cfg: dict, out_dir: Path, log) -> str:
             hits += [l for l in lines[n + 1:n + 6] if "current value" in l.lower() or "mirv_pov" in l.lower()]
         elif "unknown command" in low and ("mirv_pov" in low or "mirv_sky" in low):
             hits.append(line)
+        elif "unknown command" in low and any(w in low for w in ("mirv_colors", "mirv_deathmsg", "mirv_glow", "mirv_noflash", "spec_show_xray")):
+            hits.append(line)
+        elif any(w in low for w in ("mirv_colors", "mirv_deathmsg", "mirv_glow", "mirv_noflash")) and "[cs-clipper]" not in low and "echo" not in low and "error" in low:
+            hits.append(line)
         elif "mirv_sky" in low and "[cs-clipper]" not in low and "echo" not in low:
             hits.append(line)                     # whatever mirv_sky printed (errors, "material not found" ...)
     hits = [h for h in hits if h.strip()]
@@ -904,7 +1055,15 @@ def plan_job(sel: dict, cfg: dict, style: dict | None, log=print) -> dict:
     """
     run_cfg = make_run(cfg, style)
     tickrate = sel.get("tickrate", 64)
-    clips, warnings = prepare_clips(sel["clips"], tickrate, run_cfg["preroll_seconds"])
+    pad_s = fade_pad_seconds(run_cfg)
+    clips, warnings = prepare_clips(sel["clips"], tickrate, run_cfg["preroll_seconds"], pad_s)
+    if pad_s:
+        warnings.append(f"Crossfade is on: every clip was recorded {pad_s:g}s longer at both ends so kills at the edges are not hidden in the blend.")
+    sty = run_cfg["style"]
+    if sty.get("voices") and not run_cfg["record_audio"]:
+        warnings.append("Player voices are on but 'Record audio' is off, so the video will have no sound at all.")
+    if sty.get("voices"):
+        warnings.append("Player voices only exist in demos recorded with voice (some FACEIT demos; Valve matchmaking demos have none). If the demo has none, the video is simply silent for voices.")
     if not clips:
         raise RuntimeError("Nothing to record - the sequence is empty.")
     if Path(sel["demo"]).exists():
@@ -932,6 +1091,7 @@ def plan_job(sel: dict, cfg: dict, style: dict | None, log=print) -> dict:
     seconds = sum(c["end_tick"] - c["start_tick"] for c in clips) / tickrate
     meta = {
         "demo": sel["demo"], "map": sel.get("map"), "tickrate": tickrate,
+        "players": sel.get("players") or [],
         "recording_order": [c["id"] for c in clips],
         "sequence": sel.get("sequence") or [c["id"] for c in clips],
         "names": {c["id"]: c.get("label", "") for c in clips},
@@ -968,6 +1128,10 @@ def execute_job(plan: dict, log=print, should_stop=None, progress=None, safety: 
     (out_dir / "selection.json").write_text(json.dumps(meta, indent=2))
     (out_dir / "settings.json").write_text(json.dumps(run_cfg, indent=2))
     log(f"Wrote {cfg_dir / (CFG_NAME + '.cfg')}")
+    try:                                    # skin picker: DemoTools2 reads its cfg when CS2 loads the DLL, so it is written first
+        skins.apply_for_job(run_cfg, run_cfg["style"], meta.get("players") or [], log)
+    except Exception as e:
+        log(f"Warning: could not write the skin loadout ({e}). The recording continues without it.")
 
     if not run_cfg["auto_launch"]:
         log("auto-launch is off. In HLAE: Tools > Developer > Custom Loader, enter:")

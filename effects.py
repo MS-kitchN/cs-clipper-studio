@@ -18,6 +18,8 @@ import math
 import subprocess
 from pathlib import Path
 
+import weather
+
 HERE = Path(__file__).resolve().parent
 
 # ====================================================================== CONSOLE TABLE
@@ -234,12 +236,13 @@ def needs_post(style: dict) -> bool:
         or grade_filters(style)
         or dof_params(style)[0]
         or (style.get("inputs") or {}).get("on")
+        or weather.active(style.get("weather"))
     )
 
 
 def build_filter_graph(style: dict, width: int, height: int, fps: int,
                        mask_index: int | None = None, overlay_index: int | None = None,
-                       overlay_xy: str = "0:0", with_blur: bool = True):
+                       overlay_xy: str = "0:0", with_blur: bool = True, weather_index: int | None = None):
     """
     Returns (filter_complex, "[vout]") for input 0 = the recording. Returns (None, None) when
     nothing needs filtering. Extra inputs: mask_index (DOF mask image), overlay_index (input overlay).
@@ -266,6 +269,10 @@ def build_filter_graph(style: dict, width: int, height: int, fps: int,
         parts.append("[dbl][dm]alphamerge[dba]")
         parts.append("[da][dba]overlay=format=auto:shortest=1[d]")
         cur = "[d]"
+    if weather_index is not None:                  # falling snow / rain / fog / lightning (weather.py), under the key overlay
+        parts.append(f"[{weather_index}:v]scale={width}:{height}:flags=bicubic,format=rgba[wx]")
+        parts.append(f"{cur}[wx]overlay=0:0:format=auto:shortest=1[w]")
+        cur = "[w]"
     if overlay_index is not None:
         parts.append(f"{cur}[{overlay_index}:v]overlay={overlay_xy}:format=auto:shortest=1[o]")
         cur = "[o]"
