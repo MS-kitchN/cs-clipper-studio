@@ -522,6 +522,7 @@ function renderGenerator() {
         <label class="check"><input type="checkbox" data-live> Live-player HUD <span class="muted">(like a real player)</span></label>
         <label class="check"><input type="checkbox" data-k="style.concat"> Concatenate sequences into one video</label>
         <label class="check"><input type="checkbox" data-k="style.voices"> Player voices <span class="muted">(if the demo has them)</span></label>
+        <label class="field" style="margin:-2px 0 6px 26px">Whose voices you hear <select data-k="style.voices_mode"><option value="all">Everyone (both teams)</option><option value="team">Only the watched player's team</option><option value="enemy">Only the enemy team</option><option value="player">Only the watched player</option></select></label>
         <label class="check" title="CS2 always renders at 4:3 and the video is stretched to 16:9, like a stretched-resolution player's screen."><input type="checkbox" data-k="style.stretch43"> Stretch 4:3 <span class="muted" id="stretch-note">(${stretchNote(st)})</span></label>
         <label class="check"><input type="checkbox" data-k="style.trueview"> TrueView <span class="pill warn" title="CS2 only applies TrueView when the demo was recorded on the same game version.">\u26a0</span></label>
       </div>
@@ -533,6 +534,7 @@ function renderGenerator() {
         <div class="linkrow" data-open="color"><span>Color correction</span><span class="v">${esc(gname)} ${I('chev', 'sm')}</span></div>
         <div class="linkrow" data-open="visual"><span>World tint</span><span class="v">${esc(wname_)} ${I('chev', 'sm')}</span></div>
         <div class="linkrow" data-open="visual"><span>Motion blur</span><span class="v">${mb} ${I('chev', 'sm')}</span></div>
+        <div class="linkrow" data-open="talking"><span>Who is talking (voice list)</span><span class="v">${st.talking?.on ? 'On' : 'Off'} ${I('chev', 'sm')}</span></div>
         <div class="linkrow" data-open="cine"><span>Cinematic camera shots</span><span class="v">${cineCount() ? cineCount() + ' of ' + S.clips.length + ' clips' : 'Off'} ${I('chev', 'sm')}</span></div>
         <div class="linkrow" data-open="camera"><span>Camera and weapon</span><span class="v">${st.camera.bob_on || st.camera.vm_on || !st.camera.recoil || st.camera.classic_scope || (st.camera.tracers || 'default') !== 'default' ? 'Custom' : 'Default'} ${I('chev', 'sm')}</span></div>
       </div></div>
@@ -551,7 +553,7 @@ function renderGenerator() {
   const live = $('[data-live]', body); live.checked = st.hud_style === 'live';
   live.onchange = () => { st.hud_style = live.checked ? 'live' : (st.hud_style === 'live' ? 'spectator' : st.hud_style); persist(); };
   $$('[data-res]', body).forEach(b => b.onclick = () => { [st.width, st.height] = RES[b.dataset.res]; persist(); renderGenerator(); });
-  $$('[data-open]', body).forEach(b => b.onclick = () => ({ skin: skinDialog, color: colorDialog, camera: cameraDialog, sky: skyDialog, elements: elementsDialog, environment: environmentDialog, cine: () => { S.tab = 'cine'; renderStudio(); } }[b.dataset.open] || (() => settingsDialog('visual')))());
+  $$('[data-open]', body).forEach(b => b.onclick = () => ({ skin: skinDialog, color: colorDialog, camera: cameraDialog, sky: skyDialog, elements: elementsDialog, environment: environmentDialog, cine: () => { S.tab = 'cine'; renderStudio(); }, talking: talkingDialog }[b.dataset.open] || (() => settingsDialog('visual')))());
   $('#g-edit').onclick = () => settingsDialog('interface');
   $('#g-inputs').onclick = inputsDialog;
   $('#g-create').onclick = e => createPopover(e.currentTarget);
@@ -602,6 +604,25 @@ function clipTitle(c) { const r = roundOf(c.round); return `${r ? roundName(r) :
 // Every clip can get one camera shot (stored on the clip as c.cine = {shot, where, seconds}). The shots themselves are
 // made in cinematic.py; this page only picks them. The little pictures are top-down sketches from /api/cinematic/preview.
 const cineCount = () => S.clips.filter(c => c.cine?.shot).length;
+const cineTweaked = cn => !!(cn.mirror || +cn.fov || +cn.height || +cn.tilt || cn.smooth === false || (cn.sway ?? 100) !== 100);
+function cineTweakDialog(i) {
+  const c = S.clips[i], cn = c.cine, shot = S.meta.cinematic_shots.find(s => s.id === cn.shot);
+  const num = (k, label, min, max, unit, def = 0) => `<label class="field">${label}<div class="slider"><input type="range" data-t="${k}" min="${min}" max="${max}" value="${+(cn[k] ?? def)}"><output>${+(cn[k] ?? def)}</output></div><span class="muted" style="font-size:11px">${unit}</span></label>`;
+  modal({
+    title: `Tweak: ${shot?.name || 'shot'} \u00b7 clip ${i + 1}`,
+    body: `<div class="col" style="gap:12px"><label class="check"><input type="checkbox" data-t="mirror" ${cn.mirror ? 'checked' : ''}> Mirror (swap left and right)</label>
+      <label class="check"><input type="checkbox" data-t="smooth" ${cn.smooth === false ? '' : 'checked'}> Smooth start and end <span class="muted">(off = constant speed)</span></label>
+      ${num('fov', 'Lens (field of view)', -40, 40, 'negative = zoomed in, positive = wider')}${num('height', 'Camera height', -60, 200, 'game units up (+) or down (-)')}${num('tilt', 'Tilt (roll)', -30, 30, 'degrees, a constant slant ("dutch angle")')}${shot?.sway ? num('sway', 'Sway strength', 0, 300, 'percent: 100 = normal, 200 = twice as strong, 0 = level camera', 100) : ''}
+      <label class="check"><input type="checkbox" id="tw-all"> Use these tweaks on every clip with a shot</label></div>`,
+    actions: [{ label: 'Reset', fn: () => { ['mirror', 'fov', 'height', 'tilt', 'smooth', 'sway'].forEach(k => delete cn[k]); persist(); renderStudio(); } }, { label: 'Done', primary: true, fn: () => {
+      const m = $('#overlay-root .modal'), t = k => $(`[data-t="${k}"]`, m), all = $('#tw-all', m).checked;
+      const v = { mirror: t('mirror').checked, smooth: t('smooth').checked, fov: +t('fov').value, height: +t('height').value, tilt: +t('tilt').value, ...(t('sway') ? { sway: +t('sway').value } : {}) };
+      (all ? S.clips.filter(x => x.cine) : [c]).forEach(x => Object.assign(x.cine, v));
+      persist(); renderStudio();
+    } }],
+    onOpen: m => $$('input[type=range]', m.el).forEach(r => r.oninput = () => { r.closest('.slider').querySelector('output').textContent = r.value; }),
+  });
+}
 const CINE_SKETCH = {};                                   // shot id -> sketch data (cached per distance)
 async function cineSketch(shot, distance) {
   const key = shot + '@' + distance;
@@ -628,7 +649,8 @@ function renderCinematic() {
     return `<tr data-i="${i}"><td class="n">${i + 1}</td><td><b>${esc(clipTitle(c).replace('Round ', 'R'))}</b> ${esc(c.player)}<div class="muted" style="font-size:11px">${esc(c.label || '')} \u00b7 ${secs(c.end_tick - c.start_tick).toFixed(1)}s</div></td>
       <td><select data-f="shot">${opts(cn.shot)}</select></td>
       <td><select data-f="where" ${cn.shot ? '' : 'disabled'}>${Object.entries(where).map(([k, v]) => `<option value="${k}" ${(cn.where || def?.where) === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></td>
-      <td><input type="number" data-f="seconds" min="1" max="30" step="0.5" style="width:70px" value="${cn.seconds || def?.seconds || ''}" ${cn.shot ? '' : 'disabled'}> <span class="muted">s</span></td></tr>`;
+      <td><input type="number" data-f="seconds" min="1" max="30" step="0.5" style="width:70px" value="${cn.seconds || def?.seconds || ''}" ${cn.shot ? '' : 'disabled'}> <span class="muted">s</span></td>
+      <td><button class="btn sm" data-tw ${cn.shot ? '' : 'disabled'}>${cineTweaked(cn) ? 'Tweaked' : 'Tweak'}</button></td></tr>`;
   }).join('');
   body.innerHTML = `
     <div class="card cine-note"><b>Third-person camera shots.</b> <span class="muted">Pick a shot for a clip and the recorder flies the camera around the player for a few seconds (HLAE camera path), then goes back to his eyes. The player's model is shown and the HUD can be hidden.</span>
@@ -638,15 +660,17 @@ function renderCinematic() {
     <div class="card" style="margin-top:14px"><h3>Settings for all shots</h3><div class="grid3">
       <label class="field">Camera distance <div class="slider"><input type="range" data-k="style.cinematic.distance" min="0.5" max="2" step="0.05"><output></output></div><span class="muted" style="font-size:11px">1 = default, higher keeps the camera farther away (helps in narrow spots)</span></label>
       <div class="field"><label class="check" style="margin-top:22px"><input type="checkbox" data-k="style.cinematic.hide_hud"> Hide the HUD during shots</label></div>
-      <label class="field">Camera command <span class="muted" style="font-size:11px">(switches CS2 to the third-person view)</span><input type="text" data-k="style.cinematic.view_command"></label></div></div>
+      <label class="field">Camera command <span class="muted" style="font-size:11px">(switches CS2 to the third-person view)</span><input type="text" data-k="style.cinematic.view_command"></label>
+      <label class="field">Motion blur for clips with a shot <select data-k="style.cinematic.blur"><option value="video">Same as the video</option><option value="0">Off</option><option value="300">Light (300 fps)</option><option value="600">Medium (600 fps)</option><option value="900">Strong (900 fps)</option></select><span class="muted" style="font-size:11px">Applies to the whole clip. Higher = smoother camera moves, longer recording.</span></label></div></div>
     <div class="card flush" style="margin-top:14px"><div class="seq-h" style="padding:12px 16px 0"><b>Clips</b><span class="muted">${cineCount()} of ${S.clips.length} with a shot</span><span class="grow"></span><button class="btn sm" id="cine-none" ${cineCount() ? '' : 'disabled'}>Remove all shots</button></div>
-      ${S.clips.length ? `<table class="seq cine-tbl"><thead><tr><th></th><th>Clip</th><th>Shot</th><th>When</th><th>Length</th></tr></thead><tbody>${rows}</tbody></table>`
+      ${S.clips.length ? `<table class="seq cine-tbl"><thead><tr><th></th><th>Clip</th><th>Shot</th><th>When</th><th>Length</th><th>Tweaks</th></tr></thead><tbody>${rows}</tbody></table>`
         : `<div class="empty-small">No sequences yet. Add clips in the Video generator tab (Create sequences), then come back here.</div>`}</div>`;
   wire(body, () => $$('[data-pic]', body).forEach(drawPic));
   const drawPic = async el => { try { el.innerHTML = cineSvg(await cineSketch(el.dataset.pic, S.style.cinematic.distance)); } catch { /* the sketch is optional */ } };
   $$('[data-pic]', body).forEach(drawPic);
   $$('[data-all]', body).forEach(b => b.onclick = () => { const s = shots.find(x => x.id === b.dataset.all); S.clips.forEach(c => { c.cine = { shot: s.id, where: s.where, seconds: s.seconds }; }); persist(); renderStudio(); toast(`${s.name} set on ${S.clips.length} clip${S.clips.length > 1 ? 's' : ''}`, 'ok'); });
   $('#cine-none', body) && ($('#cine-none', body).onclick = () => { S.clips.forEach(c => { delete c.cine; }); persist(); renderStudio(); });
+  $$('tr[data-i] [data-tw]', body).forEach(b => b.onclick = () => cineTweakDialog(+b.closest('tr').dataset.i));
   $$('tr[data-i] [data-f]', body).forEach(el => el.onchange = () => {
     const c = S.clips[+el.closest('tr').dataset.i], f = el.dataset.f;
     if (f === 'shot') { const s = shots.find(x => x.id === el.value); if (s) c.cine = { shot: s.id, where: s.where, seconds: s.seconds }; else delete c.cine; }
@@ -1169,6 +1193,27 @@ const IO_SPOTS = [['Under crosshair', 50, 62], ['Above HUD, left', 0, 82], ['Abo
 const IO_CORNERS = { 'top-left': [0, 0], 'top-right': [100, 0], 'bottom-left': [0, 100], 'bottom-right': [100, 100] };
 const IO_MARGIN = 0.028;                      // same gap to the video edge as input_overlay.MARGIN
 
+// "who is talking" list (talking.py): drawn over each clip from the voice data stored in the demo
+function talkingDialog() {
+  const slider = (k, label, min, max) => `<label class="field">${label}<div class="slider"><input type="range" data-k="style.talking.${k}" min="${min}" max="${max}"><output></output></div></label>`;
+  modal({
+    title: 'Who is talking', wide: true, onClose: () => { persist(); S.tab === 'gen' && renderGenerator(); },
+    body: `<div class="io"><div class="io-left"><div class="io-zoomview map" style="min-height:200px"><img id="tk-img" alt="preview" style="max-height:260px"></div>
+        <div class="muted" style="margin-top:10px;font-size:12px">Like in CS2, a small list shows who is talking right now. The names come from the voice data inside the demo, so it only works with demos that contain voice (some FACEIT demos; Valve matchmaking demos have none). It is drawn over the finished video, after the 4:3 stretch.</div></div>
+      <div class="io-right"><label class="check"><input type="checkbox" data-k="style.talking.on"> Show who is talking</label>
+        <label class="field" style="margin-top:12px">Position<select data-k="style.talking.position">${Object.entries(S.meta.talking_positions).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select></label>
+        <div class="col" style="gap:8px;margin-top:10px">${slider('scale', 'Size (%)', 50, 250)}${slider('opacity', 'Opacity (%)', 20, 100)}${slider('rows', 'Most names at once', 1, 10)}</div>
+        <label class="check" style="margin-top:12px"><input type="checkbox" data-k="style.talking.team_colors"> Colour the strip by side <span class="muted">(T orange, CT blue)</span></label>
+        <label class="check"><input type="checkbox" data-k="style.talking.only_audible"> Only list players whose voice is played <span class="muted">(follows "Whose voices you hear")</span></label>
+        <div class="muted" style="margin-top:10px;font-size:12px">Needs FFmpeg. Not tested in a real render yet.</div></div></div>`,
+    actions: [{ label: 'Done', primary: true }],
+    onOpen: m => {
+      const prev = liveTrigger(async () => { try { setBlobSrc($('#tk-img', m.el), await api('/api/preview/talking', { talking: S.style.talking })); } catch { /* optional */ } });
+      wire(m.body, () => prev());
+      prev();
+    },
+  });
+}
 const IO_KEYSETS = [['Idle', []], ['W', ['W']], ['W + A', ['W', 'A']], ['W + D + click', ['W', 'D', 'M1']], ['Jump + crouch', ['SPACE', 'CTRL', 'W']], ['Scope + shift', ['M2', 'SHIFT', 'S']], ['All', ['W', 'A', 'S', 'D', 'SPACE', 'CTRL', 'SHIFT', 'M1', 'M2']]];
 function inputsDialog() {
   const io = S.style.inputs;
@@ -1537,6 +1582,7 @@ function renderSettings() {
       <label class="field">Recordings folder<div class="pathfield"><input type="text" data-k="cfg.output_dir"><button class="btn" data-browse="output_dir" data-kind="folder" data-types="[]">Browse</button></div></label>
       <label class="field">Your in-game name<input type="text" data-k="cfg.my_name" placeholder="selected automatically when a demo opens"></label>
       <label class="check"><input type="checkbox" data-k="cfg.auto_launch"> Start HLAE and CS2 automatically</label>
+      <label class="check"><input type="checkbox" data-k="cfg.own_cfg_folder"> Keep recording scripts out of the CS2 folder <span class="muted">(uses a copy of your CS2 settings; turn off only if recording stops working)</span></label>
       <label class="field">Extra CS2 launch options<input type="text" data-k="cfg.extra_launch_args" placeholder="optional (-insecure is always added; VAC switches are ignored)"></label></div>
     <div class="card col"><h3>Camera and live HUD</h3>
       <label class="field">Camera command<input type="text" data-k="cfg.spec_command"><span class="hint">{slot} is the player's number in the demo, read automatically.</span></label>

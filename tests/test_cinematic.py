@@ -7,6 +7,9 @@ import cinematic as C
 import recorder
 
 
+VICTIM = {"x": 500.0, "y": 50.0, "z": 0.0, "yaw": 180.0}
+
+
 def walk(n=24, yaw=0.0, turn=0.0):
     """A player walking along +X (yaw 0), optionally turning."""
     return [{"tick": 1000 + i * 8, "t": 100.0 + i * 0.125, "x": 100.0 + i * 10, "y": 50.0, "z": 0.0,
@@ -30,8 +33,8 @@ class Maths(unittest.TestCase):
 class Shots(unittest.TestCase):
     def test_every_shot_makes_keys_in_time_order(self):
         for shot in C.SHOTS:
-            keys = C.keyframes(shot, walk())
-            self.assertEqual(len(keys), 24 + 2, shot)                       # + one guard key at each end
+            keys = C.keyframes(shot, walk(), 1.0, None, VICTIM)
+            self.assertEqual(len(keys), 24 + 2 + (1 if shot in C.CUTS else 0), shot)   # + a guard key at each end, + one per cut
             self.assertEqual([k["t"] for k in keys], sorted(k["t"] for k in keys), shot)
             self.assertGreater(keys[0]["fov"], 30, shot)
             self.assertLess(keys[0]["fov"], 140, shot)
@@ -69,13 +72,187 @@ class Shots(unittest.TestCase):
         for i, p in enumerate(s):
             p["yaw"] = (350 + i * 2) % 360
         for shot in C.SHOTS:
-            ys = [k["yaw"] for k in C.keyframes(shot, s)]
+            ys = [k["yaw"] for k in C.keyframes(shot, s, 1.0, None, VICTIM)]
             self.assertLess(max(abs(a - b) for a, b in zip(ys, ys[1:])), 60, shot)
 
     def test_orbit_swings_about_140_degrees(self):
         keys = C.keyframes("orbit", walk(yaw=0))
         a = [math.degrees(math.atan2(k["y"] - 50, k["x"] - (100 + 10 * i))) for i, k in enumerate(keys[1:-1])]
         self.assertAlmostEqual((a[-1] - a[0]) % 360, 140, delta=2)
+
+
+class MoreShots(unittest.TestCase):
+    def test_pov_out_starts_at_the_eyes(self):
+        k = C.keyframes("pov_out", walk())[1]
+        self.assertAlmostEqual(k["x"], 100, delta=0.01)
+        self.assertAlmostEqual(k["z"], C.EYE, delta=0.01)
+        self.assertAlmostEqual(k["yaw"], 0, delta=0.5)                       # looks where he looks (+X)
+
+    def test_dolly_zoom_keeps_the_player_the_same_size(self):
+        import math
+        keys = C.keyframes("dolly", walk(yaw=0), 1.0, {"smooth": False})[1:-1]
+        sizes = [2 * math.tan(math.radians(k["fov"] / 2)) and math.hypot(k["x"] - s["x"], k["y"] - s["y"]) * math.tan(math.radians(k["fov"] / 2))
+                 for k, s in zip(keys, walk())]
+        self.assertAlmostEqual(min(sizes), max(sizes), delta=0.5)
+        self.assertLess(keys[-1]["fov"], keys[0]["fov"] - 30)                # the lens zooms in a lot
+
+    def test_spin_is_a_full_circle(self):
+        keys = C.keyframes("spin", walk(), 1.0, {"smooth": False})[1:-1]
+        a = [math.degrees(math.atan2(k["y"] - 50, k["x"] - (100 + 10 * i))) for i, k in enumerate(keys)]
+        total = 0.0
+        for x, y in zip(a, a[1:]):
+            total += (y - x + 180) % 360 - 180                               # each step is small, so unwrap it
+        self.assertAlmostEqual(total, 360, delta=3)
+
+    def test_topdown_looks_down(self):
+        self.assertGreater(C.keyframes("topdown", walk())[3]["pitch"], 80)
+
+    def test_killcam_stands_behind_the_victim(self):
+        k = C.keyframes("killcam", walk(), 1.0, None, VICTIM)[1]
+        self.assertGreater(k["x"], VICTIM["x"])                              # killer walks in from -X, camera is beyond the victim
+        self.assertLess(abs((k["yaw"] % 360) - 180), 40)                     # and looks back towards the killer
+
+    def test_killcam_needs_the_victim(self):
+        clip = {"steamid": "1", "player": "a", "round": 1, "start_tick": 0, "end_tick": 640, "cine": {"shot": "killcam"}}
+        xml, warns = C.prepare("nonexistent.dem", [clip], {}, 64)
+        self.assertIsNone(xml)
+        self.assertTrue(any("who was killed" in w for w in warns))
+        self.assertNotIn("cine_window", clip)
+
+
+class FrontFollow(unittest.TestCase):
+    def moving(self, n=24):
+        """walks forward, strafes right then left, crouches in the middle, looks around a little"""
+        out = []
+        for i in range(n):
+            out.append({"tick": i * 8, "t": 100 + i / 8, "x": i * 6.0, "y": 25.0 * math.sin(i / 4), "z": 0.0,
+                        "yaw": 10 * math.sin(i / 5), "duck": 1.0 if 10 <= i <= 14 else 0.0})
+        return out
+
+    def test_frontsway_is_in_front_low_and_looks_at_him(self):
+        for k, s in zip(C.keyframes("frontsway", self.moving())[1:-1], self.moving()):
+            self.assertLess(k["z"], 40)
+            self.assertGreater(math.hypot(k["x"] - s["x"], k["y"] - s["y"]), 100)
+            self.assertLess(k["pitch"], 0)                                      # looking up (negative pitch = up)
+            self.assertGreaterEqual(k["fov"], 95)
+
+    def test_frontsway_rolls_both_ways(self):
+        rolls = [k["roll"] for k in C.keyframes("frontsway", self.moving())]
+        self.assertGreater(max(rolls), 3)
+        self.assertLess(min(rolls), -3)
+
+    def test_mirror_flips_the_roll(self):
+        a = [k["roll"] for k in C.keyframes("frontsway", self.moving())]
+        b = [k["roll"] for k in C.keyframes("frontsway", self.moving(), 1.0, {"mirror": True})]
+        for x, y in zip(a, b):
+            self.assertAlmostEqual(x, -y, places=6)
+
+    def test_headfollow_keeps_a_fixed_distance_and_drops_when_crouching(self):
+        keys, track = C.keyframes("headfollow", self.moving())[1:-1], self.moving()
+        for k, s in zip(keys, track):
+            self.assertAlmostEqual(math.hypot(k["x"] - s["x"], k["y"] - s["y"]), 90, delta=0.01)
+        self.assertLess(keys[12]["z"], keys[2]["z"] - 10)
+
+    def test_headfollow_stays_in_front_of_where_he_looks(self):
+        keys = C.keyframes("headfollow", self.moving())[1:-1]
+        for k, s in zip(keys, self.moving()):
+            ahead = math.degrees(math.atan2(k["y"] - s["y"], k["x"] - s["x"]))
+            self.assertLess(abs((ahead - s["yaw"] + 180) % 360 - 180), 12)      # a little lag is fine
+
+    def test_cut_jumps_in_a_hair_of_time(self):
+        keys = C.keyframes("frontcut", self.moving())
+        jumps = [(a, b) for a, b in zip(keys, keys[1:]) if math.dist((a["x"], a["y"], a["z"]), (b["x"], b["y"], b["z"])) > 40]
+        self.assertEqual(len(jumps), 1)
+        a, b = jumps[0]
+        self.assertLess(b["t"] - a["t"], 0.01)
+        self.assertEqual([k["t"] for k in keys], sorted(k["t"] for k in keys))
+
+    def test_cut_goes_from_low_to_head_height(self):
+        keys = C.keyframes("frontcut", self.moving())
+        self.assertLess(keys[2]["z"], 40)
+        self.assertGreater(keys[-3]["z"], 40)
+
+    def test_sway_strength(self):
+        roll = lambda sway: [k["roll"] for k in C.keyframes("frontsway", self.moving(), 1.0, {"sway": sway})]
+        for a, b, z, x in zip(roll(100), roll(200), roll(0), roll(300)):
+            self.assertAlmostEqual(b, 2 * a, places=6)
+            self.assertEqual(z, 0)
+            self.assertLessEqual(abs(x), C.MAX_SWAY)
+        self.assertEqual(C.clean_options({})["sway"], 100)
+        self.assertEqual(C.clean_options({"sway": 0})["sway"], 0)
+
+    def test_swaying_shots_are_marked_for_the_page(self):
+        self.assertEqual({s["id"] for s in C.shot_list() if s["sway"]}, {"frontsway", "headfollow", "frontcut"})
+
+    def test_old_samples_without_crouch_still_work(self):
+        for shot in ("frontsway", "headfollow", "frontcut"):
+            self.assertTrue(C.keyframes(shot, walk()))
+
+
+class Options(unittest.TestCase):
+    def test_mirror_flips_sides(self):
+        a = C.keyframes("hero", walk())[1]
+        b = C.keyframes("hero", walk(), 1.0, {"mirror": True})[1]
+        self.assertAlmostEqual(a["x"], b["x"], places=3)                     # same distance ahead
+        self.assertAlmostEqual(a["y"] - 50, -(b["y"] - 50), places=3)        # other side
+
+    def test_lens_height_tilt(self):
+        base = C.keyframes("orbit", walk())[2]
+        t = C.keyframes("orbit", walk(), 1.0, {"fov": 10, "height": 30, "tilt": 8})[2]
+        self.assertAlmostEqual(t["fov"] - base["fov"], 10, places=3)
+        self.assertAlmostEqual(t["z"] - base["z"], 30, places=3)
+        self.assertEqual(t["roll"], 8)
+
+    def test_options_are_limited(self):
+        o = C.clean_options({"fov": 999, "height": "x", "tilt": -999})
+        self.assertEqual((o["fov"], o["height"], o["tilt"]), (40, 0, -30))
+        self.assertTrue(o["smooth"])
+
+    def test_linear_motion_without_smoothing(self):
+        a = C.keyframes("crane", walk(), 1.0, {"smooth": False})
+        b = C.keyframes("crane", walk())
+        self.assertNotAlmostEqual(a[3]["z"], b[3]["z"], places=1)
+
+
+class Blur(unittest.TestCase):
+    def run_cfg(self, shot_blur, video_blur=0, fps=60):
+        st = {"fps": fps, "motion_blur": video_blur, "cinematic": {"blur": shot_blur}}
+        return recorder.make_run(recorder.load_config(create=False), st)
+
+    def clips(self):
+        return [{"id": "a", "cine_window": (1, 2)}, {"id": "b"}]
+
+    def test_shot_blur_records_those_clips_faster(self):
+        run = self.run_cfg(600)
+        clips = self.clips()
+        recorder.apply_shot_blur(run, clips)
+        self.assertEqual(clips[0]["rec_fps"], 600)                           # 60 fps x 10 frames per output frame
+        self.assertNotIn("rec_fps", clips[1])
+        self.assertTrue(run["post"])                                         # blending needs the encode step
+
+    def test_same_as_video_changes_nothing(self):
+        run = self.run_cfg("video")
+        clips = self.clips()
+        recorder.apply_shot_blur(run, clips)
+        self.assertNotIn("rec_fps", clips[0])
+        self.assertFalse(run["post"])
+
+    def test_off_for_shots_while_video_has_blur(self):
+        run = self.run_cfg(0, video_blur=600)
+        clips = self.clips()
+        recorder.apply_shot_blur(run, clips)
+        self.assertEqual(clips[0]["rec_fps"], 60)
+
+    def test_script_sets_the_record_fps_per_clip(self):
+        run = self.run_cfg(600)
+        clips = [{"id": "a", "steamid": "76561198000000001", "player": "a", "team": 2, "start_tick": 1000, "end_tick": 1400, "round": 1, "user_id": 1,
+                  "cine": {"shot": "hero"}, "cine_window": (1000, 1100)},
+                 {"id": "b", "steamid": "76561198000000001", "player": "a", "team": 2, "start_tick": 5000, "end_tick": 5400, "round": 2, "user_id": 1}]
+        recorder.apply_shot_blur(run, clips)
+        text = recorder.build_cfg({"demo": "x.dem", "map": "m", "tickrate": 64}, run, clips, Path("/tmp/out"))
+        fps_lines = [l for l in text.splitlines() if "mirv_streams record fps" in l and "addAtTick" in l]
+        self.assertEqual([l.split('fps ')[1].strip('"') for l in fps_lines], ["600", "60"])
+        self.assertIn("mirv_streams record fps 60", text.split("// ---- HUD")[0])      # the starting value
 
 
 class Files(unittest.TestCase):

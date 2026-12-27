@@ -41,6 +41,7 @@ import weather
 import radar
 import recorder
 import skins
+import talking
 
 HERE = paths.DATA_DIR
 mimetypes.add_type("image/webp", ".webp")
@@ -48,7 +49,7 @@ WEB = paths.RES_DIR / "web"
 STATE_FILE = HERE / "studio_state.json"
 QUEUE_FILE = HERE / "queue.json"
 PORT = 8765
-VERSION = "3.8"
+VERSION = "3.12"
 
 LOCK = threading.RLock()
 
@@ -529,6 +530,7 @@ class Handler(BaseHTTPRequestHandler):
             "sky_presets": recorder.SKY_PRESETS,
             "corners": list(input_overlay.CORNERS),
             "cinematic_shots": cinematic.shot_list(), "cinematic_where": cinematic.WHERE,
+            "talking_positions": talking.POSITIONS,
             "version": VERSION, "platform": sys.platform,
         }
 
@@ -595,6 +597,14 @@ class Handler(BaseHTTPRequestHandler):
             buf = io.BytesIO()
             out.save(buf, "PNG")
             return buf.getvalue(), "image/png"
+        if path == "/api/preview/talking":                       # the "who is talking" list on a dark scene
+            from PIL import Image
+            im, _ = talking.preview(d.get("talking") or {}, 1080)
+            bg = Image.new("RGBA", (max(380, im.width + 40), im.height + 40), (22, 26, 34, 255))
+            bg.alpha_composite(im, (20, 20))
+            buf = io.BytesIO()
+            bg.save(buf, "PNG")
+            return buf.getvalue(), "image/png"
         if path == "/api/cinematic/preview":                     # top-down sketch of a camera shot
             shot = d.get("shot")
             if shot not in cinematic.SHOTS:
@@ -608,6 +618,11 @@ class Handler(BaseHTTPRequestHandler):
             return buf.getvalue(), "image/png"
         if path == "/api/queue/add":
             demo = get_demo(d["demo"])
+            for c in d["clips"]:                                  # the last kill inside each clip (Cinematic: "around the last kill", kill cam)
+                ks = sorted((k for k in demo.get("kills", []) if k.get("attacker_steamid") == c.get("steamid") and k.get("round") == c.get("round")
+                             and c["start_tick"] <= k["tick"] <= c["end_tick"]), key=lambda k: k["tick"])
+                if ks:
+                    c["last_tick"], c["last_victim"] = ks[-1]["tick"], ks[-1].get("victim_steamid") or c.get("last_victim")
             sel = {"demo": demo["demo_path"], "map": demo.get("map"), "tickrate": demo.get("tickrate", 64),
                    "clips": d["clips"], "sequence": d.get("sequence") or [c["id"] for c in d["clips"]]}
             if d.get("map_pic"):
