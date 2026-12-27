@@ -47,6 +47,7 @@ CONFIG_PATH = HERE / "config.json"
 STEAMID64_BASE = 76561197960265728  # steamid64 - this = 32-bit account id
 CFG_NAME = "cs_clipper_run"
 SCRIPT_LOADED = "[cs-clipper] script loaded"      # printed into console.log by the first line of the script
+CLOCK_MARK = "[cs-clipper] camera clock"           # printed after each cinematic shot, read by check_camera_clock()
 CINE_CFG = "cs_clipper_cine"       # small cfg that loads the camera path (cinematic.py)
 MIN_HLAE = (2, 194, 0)              # first HLAE with mirv_pov for CS2
 
@@ -62,6 +63,7 @@ DEFAULT_CONFIG = {
     "ffmpeg_path": "",           # empty = HLAE's bundled FFmpeg, or the one on PATH
     "auto_launch": True,         # False = only print the values for HLAE's Custom Loader window
     "own_cfg_folder": True,      # True = the recording scripts stay in the app's folder (cs2_folder.py), not in game/csgo/cfg
+    "cine_sync": False,          # True = line the camera path up with the game clock at every shot (switched on by check_camera_clock)
     "extra_launch_args": "",
     "my_name": "",               # your in-game name: selected automatically when a demo opens
     "steam_avatars": True,       # look up players' Steam profile pictures (steamcommunity.com)
@@ -119,7 +121,7 @@ DEFAULT_STYLE = {
     "reshade": {"on": False},
     # cinematic camera shots (cinematic.py): the shot for each clip is stored on the clip itself (clip["cine"])
     "talking": talking.default_options(),      # "who is talking" list (talking.py)
-    "cinematic": {"hide_hud": True, "distance": 1.0, "view_command": "spec_mode 3", "blur": "video"},
+    "cinematic": {"hide_hud": True, "distance": 1.0, "view_command": "spec_mode 3", "blur": "video", "camera": "auto", "timing": 0},
     # skin picker (skins.py): loadouts written into DemoTools2.cfg before CS2 starts.
     # players = {steamid: {"name", "loadout"}}, everyone = loadout for players without their own, presets = {name: loadout}
     "skin": {"on": False, "any_model": True, "players": {}, "everyone": None, "presets": {}},
@@ -704,13 +706,19 @@ def build_cfg(sel: dict, cfg: dict, clips: list[dict], out_dir: Path, pass_no: i
             a_on = max(a_on, setup + 18)
             add(f'// cinematic shot "{c["cine"]["shot"]}": ticks {a2} to {b2}')
             add(f'mirv_cmd addAtTick {a_on - 3} "exec {CINE_CFG}"')
-            on = [cs["view_command"], "mirv_campath enabled 1"] + (["cl_drawhud 0"] if cs["hide_hud"] else [])
+            first, last = c.get("cine_keys") or (0, 0)
+            sync = []
+            if cfg.get("cine_sync") and last:             # "the path's time is now the time of this tick", whatever the game clock says
+                sync = [f"mirv_campath offset current#{first}{cs['timing'] - (a_on - c['cine_window'][0]) / tickrate:+.4f}"]
+            on = [cs["view_command"], *sync, "mirv_campath enabled 1"] + (["cl_drawhud 0"] if cs["hide_hud"] else [])
             add(f'mirv_cmd addAtTick {a_on} "{"; ".join(on)}"')
             add(f'mirv_cmd addAtTick {a_on + 4} "echo [cs-clipper] campath status:; mirv_campath enabled"')
             off = ["mirv_campath enabled 0", spec]
             if cs["hide_hud"]:
                 off.append(f"cl_drawhud {0 if hs == 'none' else 1}")
             add(f'mirv_cmd addAtTick {b2} "{"; ".join(off)}"')
+            if last and b2 == int(c["cine_window"][1]):   # prints game clock minus path clock; harmless, the path is off by now
+                add(f'mirv_cmd addAtTick {b2} "echo {CLOCK_MARK}; mirv_campath offset current#{last}{cs["timing"]:+.4f}; mirv_campath offset; mirv_campath offset none"')
             add(f'mirv_cmd addAtTick {b2 + 6} "{spec}"')
         add(f'mirv_cmd addAtTick {c["end_tick"]} "mirv_streams record end"')
         prev_end = c["end_tick"]
@@ -1254,6 +1262,37 @@ def script_not_found(cfg: dict) -> bool:
         CFG_NAME in line and ("couldn't exec" in line.lower() or "unable to read" in line.lower()) for line in text.splitlines())
 
 
+def camera_clock(text: str) -> list[float]:
+    """Seconds between the game clock and the camera path's clock, one number per cinematic shot, from console.log."""
+    out, lines = [], text.splitlines()
+    for n, line in enumerate(lines):
+        if CLOCK_MARK in line:
+            for after in lines[n + 1:n + 20]:
+                m = re.search(r"Current value:\s*(-?[\d.]+)", after)
+                if m:
+                    out.append(float(m.group(1)))
+                    break
+    return out
+
+
+def check_camera_clock(text: str, run_cfg: dict, log) -> None:
+    """HLAE only moves the camera while the game clock is inside the path's times. If the clocks disagree, CS2 shows its normal
+    spectator camera instead: say so and switch cine_sync on, so the next recording is right."""
+    off = camera_clock(text)
+    if not off:
+        return
+    worst = max(off, key=abs)
+    if abs(worst) < 0.25:
+        log(f"Cinematic camera check: OK, the game and the camera path run on the same clock (difference {worst:.3f}s).")
+    elif run_cfg.get("cine_sync"):
+        log(f"Cinematic camera check: the clocks differ by {worst:.2f}s and the app corrected for it.")
+    else:
+        log(f"Warning: the cinematic shots did NOT play. The camera path clock is off by {worst:.2f}s, so CS2 showed its normal "
+            "spectator camera. The app has switched on Cinematic > Sync camera to game clock. Record this video again.")
+        if CONFIG_PATH.exists():
+            save_config({**load_config(create=False), "cine_sync": True})
+
+
 def read_console_log(cfg: dict, out_dir: Path, log) -> str:
     """Copy CS2's console.log (written because of -condebug) next to the job and report what mirv_pov printed."""
     src = console_log_path(cfg)
@@ -1449,6 +1488,8 @@ def execute_job(plan: dict, log=print, should_stop=None, progress=None, safety: 
             copy = out_dir / "console.log"
             if own and copy.is_file() and SCRIPT_LOADED in copy.read_text(encoding="utf-8", errors="replace"):
                 log("CS2 read the recording script from the app's own folder.")
+            if copy.is_file():
+                check_camera_clock(copy.read_text(encoding="utf-8", errors="replace"), run_cfg, log)
             if finished:
                 remove_console_log(run_cfg)              # it is copied to the job folder, so leave nothing behind
             return "no script" if missing else "done" if finished else "stopped"

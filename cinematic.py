@@ -9,22 +9,24 @@ How it works (three small steps, each easy to change)
   1. read_track()   reads where the player was (X, Y, Z, yaw) and the game clock from the demo.
   2. SHOTS[...]     every shot is one small function: for a moment `u` (0 -> 1) it returns where the camera is
                     and what it looks at. Add your own shot by adding one function + one line in SHOTS.
+     CAMERA[...]    how the camera is mounted: does it travel with the player, stand on the map, or turn with him?
+                    Every shot works with every mount; keyframes() puts the two together.
   3. campath_xml()  writes the keyframes as an HLAE camera-path file; recorder.py loads it with mirv_campath and
                     switches the camera path on/off at the right ticks.
 
 Units: Source units for positions, degrees for angles, seconds of the demo's game clock for time.
 Camera path files: <campath><points><p t x y z fov rx ry rz/></points></campath>
    rx = roll, ry = pitch, rz = yaw (as used by other tools that write HLAE camera paths).
-Not tested in the game yet - see the README ("Not tested yet").
+What has and has not been tried in the game: see the README ("Not tested yet").
 """
 from __future__ import annotations
 
 import math
 from xml.sax.saxutils import quoteattr
 
-STEP_TICKS = 8            # one keyframe every 8 ticks (0.125 s at 64 tick); the path interpolates between them
+STEP_TICKS = 2            # one keyframe every 2 ticks (1/32 s), joined by straight lines: close enough to stay glued to a strafing player
 CUT_GAP = 0.004           # a hard cut jumps over this many seconds (about a quarter of a frame at 60 fps)
-GUARD_SECONDS = 1 / 64    # extra key one tick before/after the shot so the camera eases in/out
+GUARD_SECONDS = 1 / 8     # the first and last view are held this long before/after the shot
 EYE = 64.0                # eye height above the player's feet (standing), Source units
 HEAD = 58.0               # the point the camera looks at (upper chest / head)
 
@@ -34,6 +36,15 @@ WHERE = {
     "first_kill": "Around the first kill",
     "last_kill": "Around the last kill",
     "whole": "Whole clip",
+}
+
+# How the camera is mounted. "turn" was the only way before 3.13 and looks like spectating.
+CAMERA = {
+    "follow": "Follow, no turning",
+    "path": "Straight track",
+    "world": "Fixed, pans to him",
+    "still": "Fixed, no movement",
+    "turn": "Turns with him",
 }
 
 
@@ -191,44 +202,60 @@ def shot_killcam(p, u, k, y0, q=None):
     return cam, (p["x"], p["y"], p["z"] + HEAD), lerp(82, 70, u)
 
 
-# "Front follow" shots: the camera hangs in FRONT of the player at a fixed distance, turns with his view and lags a little
-# behind it, so every strafe, stop and crouch makes the picture sway. keyframes() adds p["lag"] / p["lag2"] (his yaw, slowly
-# and quickly smoothed), p["side"] (sideways speed), p["el"] (seconds since the shot began) and p["duck"] (0 standing, 1 crouched).
-def _sway(p, amount=1.0):
-    """Roll in degrees: leans with his sideways speed and with how far his view has swung ahead of the camera."""
-    lean = -max(-12.0, min(12.0, p.get("side", 0.0) * 0.035))
-    swing = max(-10.0, min(10.0, (p["yaw"] - p.get("lag", p["yaw"])) * 0.25))
-    return amount * (lean + swing + 7.0 * math.sin(2 * math.pi * p.get("el", 0.0) / 2.3))
-
-
+# Shots made for a camera that does not turn with the player. They may also return a constant tilt (roll in degrees, negative =
+# the world leans to the right) and a sway (roll that follows his strafing; the "Sway strength" tweak scales it).
+# p["duck"] = 0 standing .. 1 crouched, p["lean"] = -1 .. 1, how fast he moves sideways across the picture.
 def shot_front_sway(p, u, k, y0, q=None):
-    """Low camera in front of him, looking up, wide lens, tilting and swaying with his movement."""
-    yaw = p.get("lag", p["yaw"])
-    cam = at(p, yaw, forward=lerp(170, 150, u) * k, up=22 - 8 * p.get("duck", 0.0))
-    return cam, (p["x"], p["y"], p["z"] + HEAD - 6 - 14 * p.get("duck", 0.0)), 100, _sway(p)
+    """Low in front of him, looking up, slanted horizon that rocks a little when he strafes."""
+    d = 18 * p.get("duck", 0.0)
+    return at(p, p["yaw"], forward=72 * k, up=38 - d), at(p, p["yaw"], up=53 - d), 78, -12.0, 8.0 * p.get("lean", 0.0)
 
 
 def shot_head_follow(p, u, k, y0, q=None):
-    """Tight head-and-shoulders shot from the front at a fixed distance. It follows his head, so crouching drops it."""
-    yaw = p.get("lag2", p["yaw"])
+    """Tight head-and-shoulders shot, a little to the side. His head stays in one spot of the picture, also when he crouches."""
     head = EYE - 18 * p.get("duck", 0.0)
-    cam = at(p, yaw, forward=90 * k, up=head - 8)
-    return cam, (p["x"], p["y"], p["z"] + head), 80, _sway(p, 0.35)
+    return at(p, p["yaw"] - 20, forward=52 * k, up=head - 6), at(p, p["yaw"], right=-7, up=head - 7), 72, -5.0, 0.0
 
 
 def shot_front_cut(p, u, k, y0, q=None):
-    """The two front-follow shots back to back: low and swaying, then a hard cut to the tight head follow."""
-    if u < 0.5:
-        return shot_front_sway(p, u * 2, k, y0, q)
-    return shot_head_follow(p, (u - 0.5) * 2, k, y0, q)
+    """The two shots above back to back with a hard cut."""
+    return shot_front_sway(p, u, k, y0, q) if u < 0.5 else shot_head_follow(p, u, k, y0, q)
 
 
-SWAYS = ("frontsway", "headfollow", "frontcut")      # shots that use _sway(): the page shows the "Sway strength" slider
+def shot_tripod(p, u, k, y0, q=None):
+    """A camera on a tripod ahead of him, at chest height."""
+    return at(p, p["yaw"], forward=170 * k, right=60 * k, up=46), at(p, p["yaw"], up=HEAD - 8), 72
+
+
+def shot_floorcam(p, u, k, y0, q=None):
+    """A camera lying on the floor that he runs past."""
+    return at(p, p["yaw"], forward=60 * k, right=80 * k, up=7), at(p, p["yaw"], up=HEAD - 12), 92
+
+
+def shot_slider(p, u, k, y0, q=None):
+    """The camera slides sideways across his front on a straight rail."""
+    return at(p, p["yaw"], forward=140 * k, right=lerp(-90, 90, u) * k, up=44), at(p, p["yaw"], up=HEAD - 6), 76
+
+
+def shot_track(p, u, k, y0, q=None):
+    """Beside him on a straight track at a steady speed; he drifts around in the picture."""
+    return at(p, p["yaw"], forward=30 * k, right=-150 * k, up=50), at(p, p["yaw"], up=HEAD - 8), 72
+
+
+SWAYS = ("frontsway", "frontcut")      # shots with a sway: the page shows the "Sway strength" slider
 CUTS = {"frontcut": 0.5}      # shots that jump (not glide) to a new camera position at this point of the shot
+TURNERS = ("chase", "shoulder")        # shots that only make sense when the camera turns with his view
 
 
 # id -> (name, short description, function, default seconds, default place in the clip, needs the victim)
 SHOTS = {
+    "frontsway": ("Low front, tilted", "Stays low in front of him with a slanted horizon. He turns, the camera doesn't.", shot_front_sway, 3.0, "last_kill", False),
+    "headfollow": ("Head follow", "Close on his head from one fixed direction. His head stays put, the world moves.", shot_head_follow, 3.0, "last_kill", False),
+    "frontcut": ("Low front, cut to head", "The two shots above back to back with a hard cut.", shot_front_cut, 5.0, "last_kill", False),
+    "tripod":   ("Tripod", "Stands on the map ahead of him and pans as he moves.", shot_tripod, 3.0, "start", False),
+    "floorcam": ("Floor cam", "Lies on the floor while he runs past.", shot_floorcam, 3.0, "start", False),
+    "slider":   ("Slider", "Slides across his front on a straight rail.", shot_slider, 3.0, "last_kill", False),
+    "track":    ("Track alongside", "Glides beside him at a steady speed.", shot_track, 3.0, "start", False),
     "hero":     ("Hero low angle", "Low camera in front of the player, wide lens, slow push-in.", shot_hero, 3.0, "start", False),
     "pov_out":  ("POV pull-out", "Starts at his eyes, then pulls back into a third-person view.", shot_pov_out, 3.0, "start", False),
     "reveal":   ("Reveal pull-back", "Starts on the face, pulls back and up.", shot_reveal, 3.0, "start", False),
@@ -246,16 +273,19 @@ SHOTS = {
     "crane":    ("Crane up", "Rises from the ground to a top-down view.", shot_crane, 4.0, "end", False),
     "drone":    ("Drone circle", "High and wide, slowly circling.", shot_drone, 4.0, "end", False),
     "topdown":  ("Top-down follow", "Straight above him, looking down.", shot_topdown, 4.0, "whole", False),
-    "frontsway": ("Front sway", "Low camera in front of him, swaying and tilting with his strafes.", shot_front_sway, 3.0, "start", False),
-    "headfollow": ("Head follow", "Tight shot from the front at a fixed distance, follows his head and crouches.", shot_head_follow, 3.0, "whole", False),
-    "frontcut": ("Front sway, cut to head", "Low swaying front shot, then a cut to the tight head follow.", shot_front_cut, 5.0, "start", False),
     "killcam":  ("Kill cam", "Behind the victim, looking at the killer.", shot_killcam, 3.0, "last_kill", True),
 }
 
 
+def default_camera(shot: str) -> str:
+    if shot in TURNERS:
+        return "turn"
+    return "path" if shot == "track" else "world" if shot in ("tripod", "floorcam", "slider", "killcam") else "follow"
+
+
 def shot_list() -> list[dict]:
     """For the UI."""
-    return [{"id": k, "name": v[0], "blurb": v[1], "seconds": v[3], "where": v[4], "victim": v[5], "sway": k in SWAYS} for k, v in SHOTS.items()]
+    return [{"id": k, "name": v[0], "blurb": v[1], "seconds": v[3], "where": v[4], "victim": v[5], "sway": k in SWAYS, "camera": default_camera(k)} for k, v in SHOTS.items()]
 
 
 # ---------------------------------------------------------------- windows and tracks
@@ -309,56 +339,58 @@ def read_track(demo: str, requests: list[tuple[str, int, int]]) -> dict:
     return out
 
 
-def _smooth_yaw(samples: list[dict]) -> None:
-    """Unwrap yaw (no 359 -> 1 jumps) and take the edge off jitter, in place."""
+def _unwrap_yaw(samples: list[dict]) -> None:
+    """No 359 -> 1 jumps, in place."""
     prev = None
     for s in samples:
-        y = s["yaw"]
         if prev is not None:
-            while y - prev > 180:
-                y -= 360
-            while y - prev < -180:
-                y += 360
-        s["yaw"] = prev = y
-    raw = [s["yaw"] for s in samples]
-    for i, s in enumerate(samples):
-        lo, hi = max(0, i - 1), min(len(raw), i + 2)
-        s["yaw"] = sum(raw[lo:hi]) / (hi - lo)
+            s["yaw"] = prev + (s["yaw"] - prev + 180) % 360 - 180
+        prev = s["yaw"]
 
 
-def _motion(samples: list[dict]) -> None:
-    """Adds what the front-follow shots need (see the comment above shot_front_sway), in place."""
-    t0, lag, lag2 = samples[0]["t"], samples[0]["yaw"], samples[0]["yaw"]
-    prev = None
-    for s in samples:
-        dt = max(1e-3, s["t"] - prev["t"]) if prev else 0.125
-        lag += (s["yaw"] - lag) * (1 - math.exp(-dt / 0.45))
-        lag2 += (s["yaw"] - lag2) * (1 - math.exp(-dt / 0.12))
-        s["lag"], s["lag2"], s["el"] = lag, lag2, s["t"] - t0
-        s["duck"] = s.get("duck", 0.0)
-        if prev:
-            rx, ry = unit(s["yaw"] - 90)
-            s["side"] = ((s["x"] - prev["x"]) * rx + (s["y"] - prev["y"]) * ry) / dt
-        else:
-            s["side"] = 0.0
-        prev = s
-    if len(samples) > 1:
-        samples[0]["side"] = samples[1]["side"]
-    side = [s["side"] for s in samples]
-    for i, s in enumerate(samples):                     # smooth over three samples, the demo positions are steppy
-        lo, hi = max(0, i - 1), min(len(side), i + 2)
-        s["side"] = sum(side[lo:hi]) / (hi - lo)
+def soften(values: list[float], times: list[float], seconds: float) -> list[float]:
+    """Average each value with its neighbours in time (bell curve). It looks both ways, so the result never trails behind."""
+    if seconds <= 0:
+        return list(values)
+    out, lo, n = [], 0, len(values)
+    for i in range(n):
+        while times[lo] < times[i] - 3 * seconds:
+            lo += 1
+        total = weight = 0.0
+        for j in range(lo, n):
+            d = times[j] - times[i]
+            if d > 3 * seconds:
+                break
+            w = math.exp(-0.5 * (d / seconds) ** 2)
+            total, weight = total + w * values[j], weight + w
+        out.append(total / weight)
+    return out
+
+
+def main_yaw(shot: str, samples: list[dict], focus: int | None) -> float:
+    """The one direction a camera that doesn't turn is lined up with: where he looks at the kill, else his usual direction."""
+    if shot == "pov_out":                               # starts at his eyes
+        return samples[0]["yaw"]
+    if focus is not None and samples[0]["tick"] <= focus <= samples[-1]["tick"]:
+        return min(samples, key=lambda s: abs(s["tick"] - focus))["yaw"]
+    return sorted(s["yaw"] for s in samples)[len(samples) // 2]
 
 
 # ---------------------------------------------------------------- keyframes and the HLAE file
-OPTION_LIMITS = {"fov": (-40, 40), "height": (-60, 200), "tilt": (-30, 30)}
+OPTION_LIMITS = {"fov": (-40, 40), "height": (-60, 200), "tilt": (-30, 30), "angle": (-180, 180), "loose": (0, 100)}
+LOOSE_SECONDS = 0.35      # looseness 100 = the camera smooths his movement over about this long
+HEIGHT_SECONDS = 0.04     # a crouch-jump flips "standing" to "crouched" in one tick; the camera takes it a little slower
+TURN_SECONDS = 0.25       # "turn": the camera swings this softly instead of copying every flick
+NEAR = 70.0               # a camera standing on the map keeps at least this far from him
+FAR = 1100.0              # ... and beyond this he is tiny (a warning is shown)
 SWAY_LIMITS = (0, 300)        # percent; 100 = as designed, 0 = level camera
 MAX_SWAY = 45.0               # degrees, so a strong sway never turns the picture on its side
 
 
 def clean_options(cine: dict | None) -> dict:
     """The per-clip tweaks: mirror (flip left/right), fov (lens +/- degrees), height (camera up/down, units),
-    tilt (roll in degrees), smooth (ease in and out), sway (strength of the front-follow sway in percent)."""
+    tilt (roll in degrees), smooth (ease in and out), sway (percent), angle (walk the camera around him, degrees),
+    loose (0 = glued to him, 100 = floats)."""
     c = cine or {}
     out = {"mirror": bool(c.get("mirror")), "smooth": c.get("smooth", True) is not False}
     for k, (lo, hi) in OPTION_LIMITS.items():
@@ -383,49 +415,103 @@ def _mirror(cam, tgt, p):
     return flip(cam), flip(tgt)
 
 
-def keyframes(shot: str, samples: list[dict], distance: float = 1.0, options: dict | None = None, victim: dict | None = None) -> list[dict]:
-    """Camera keyframes for one shot. Each key = {t, x, y, z, pitch, yaw, roll, fov}."""
-    fn = SHOTS[shot][2]
-    o = clean_options(options)
-    samples = [dict(s) for s in samples]
-    _smooth_yaw(samples)
-    _motion(samples)
-    y0 = samples[0]["yaw"]
-    n = len(samples)
-    cut = CUTS.get(shot)
+def _keys(shot, samples, yaws, base, soft, camera, k, o, victim) -> list[dict]:
+    """One camera key per sample. base = the point the shot is built around (the player, a spot on the map, a point on a track)."""
+    fn, n, cut = SHOTS[shot][2], len(samples), CUTS.get(shot)
+    on_map = camera in ("world", "still", "path")
+    y0 = yaws[0]
     keys, last_yaw, last_u = [], None, 0.0
     for i, p in enumerate(samples):
         raw = i / (n - 1) if n > 1 else 0.0
-        u = ease(raw) if o["smooth"] else raw
-        res = fn(p, u, distance, y0, victim)
+        u = ease(raw) if o["smooth"] and not cut else raw
+        b = dict(p, x=base[i][0], y=base[i][1], z=base[i][2], yaw=yaws[i])
+        res = fn(b, u, k, y0, victim)
         cam, tgt, fov = res[:3]
-        shot_roll = max(-MAX_SWAY, min(MAX_SWAY, res[3] * o["sway"] / 100)) if len(res) > 3 else 0.0
+        tilt = res[3] if len(res) > 3 else 0.0
+        sway = max(-MAX_SWAY, min(MAX_SWAY, res[4] * o["sway"] / 100)) if len(res) > 4 else 0.0
+        if on_map:                                      # a camera on the map doesn't move when he crouches
+            cam, still_tgt = fn(dict(b, duck=0.0), u, k, y0, victim)[:2]
+            tgt = still_tgt if camera == "still" else tgt
         if o["mirror"]:
-            cam, tgt = _mirror(cam, tgt, p)
-            shot_roll = -shot_roll
+            cam, tgt = _mirror(cam, tgt, b)
+            tilt, sway = -tilt, -sway
+        if camera in ("world", "path"):                 # aim at him instead of at the spot
+            tgt = tuple(tgt[a] + soft[i][a] - base[i][a] for a in range(3))
         cam = (cam[0], cam[1], cam[2] + o["height"])
         pitch, yaw = look_at(cam, tgt)
-        if last_yaw is not None:                      # keep the camera from spinning the long way round
-            while yaw - last_yaw > 180:
-                yaw -= 360
-            while yaw - last_yaw < -180:
-                yaw += 360
+        if last_yaw is not None:                        # keep the camera from spinning the long way round
+            yaw = last_yaw + (yaw - last_yaw + 180) % 360 - 180
         last_yaw = yaw
         if cut and keys and last_u < cut <= u:          # a hard cut: hold the old view until a hair before the new one
             keys.append(dict(keys[-1], t=p["t"] - CUT_GAP))
         last_u = u
-        keys.append({"t": p["t"], "x": cam[0], "y": cam[1], "z": cam[2], "pitch": pitch, "yaw": yaw, "roll": o["tilt"] + shot_roll,
-                     "fov": min(150.0, max(20.0, fov + o["fov"]))})
-    first, last = dict(keys[0]), dict(keys[-1])
-    first["t"] -= GUARD_SECONDS
-    last["t"] += GUARD_SECONDS
-    return [first] + keys + [last]
+        keys.append({"t": p["t"], "x": cam[0], "y": cam[1], "z": cam[2], "pitch": pitch, "yaw": yaw, "roll": o["tilt"] + tilt + sway,
+                     "fov": min(150.0, max(20.0, fov + o["fov"])),
+                     "dist": math.dist(cam, (p["x"], p["y"], p["z"] + HEAD))})
+    return keys
+
+
+def keyframes(shot: str, samples: list[dict], distance: float = 1.0, options: dict | None = None, victim: dict | None = None,
+              camera: str | None = None, focus: int | None = None) -> list[dict]:
+    """Camera keyframes for one shot. Each key = {t, x, y, z, pitch, yaw, roll, fov, dist to the player}.
+    camera = one of CAMERA (None = the shot's own), focus = tick of the kill the camera is lined up with."""
+    o = clean_options(options)
+    camera = camera if camera in CAMERA else default_camera(shot)
+    samples = [dict(s, duck=s.get("duck", 0.0)) for s in samples]
+    _unwrap_yaw(samples)
+    times = [s["t"] for s in samples]
+    loose = o["loose"] / 100 * LOOSE_SECONDS
+
+    if camera == "turn":
+        yaws = [y + o["angle"] for y in soften([s["yaw"] for s in samples], times, TURN_SECONDS)]
+    else:
+        yaws = [main_yaw(shot, samples, focus) + o["angle"]] * len(samples)
+
+    # how fast he crosses the picture, for the sway
+    side = [s["x"] * unit(yaws[0] - 90)[0] + s["y"] * unit(yaws[0] - 90)[1] for s in samples]
+    speed = [(side[min(i + 1, len(side) - 1)] - side[max(i - 1, 0)]) / max(1e-3, times[min(i + 1, len(side) - 1)] - times[max(i - 1, 0)])
+             for i in range(len(side))]
+    for s, v in zip(samples, soften(speed, times, 0.12)):
+        s["lean"] = max(-1.0, min(1.0, v / 220))
+
+    for s, d in zip(samples, soften([s["duck"] for s in samples], times, HEIGHT_SECONDS)):
+        s["duck"] = d
+    pan = max(loose, 0.05) if camera in ("world", "path") else loose
+    soft = list(zip(*(soften([s[a] for s in samples], times, max(pan, HEIGHT_SECONDS) if a == "z" else pan) for a in "xyz")))
+    if camera in ("follow", "turn"):
+        keys = _keys(shot, samples, yaws, soft, soft, camera, distance, o, victim)
+    else:
+        n, first, last = len(samples), soft[0], soft[-1]
+        track = [tuple(lerp(first[a], last[a], i / max(1, n - 1)) for a in range(3)) for i in range(n)]
+        if camera == "path":
+            spots = [track]
+        elif shot == "pov_out":
+            spots = [[first] * n]
+        elif shot == "killcam" and focus is not None:
+            spots = [[soft[min(range(n), key=lambda i: abs(samples[i]["tick"] - focus))]] * n]
+        elif camera == "still":
+            spots = [[soft[n // 2]] * n]
+        else:
+            spots = [[soft[round(f / 8 * (n - 1))]] * n for f in range(9)]
+        keys = None                                     # the closest spot where he never runs into the camera
+        for scale in (1.0, 1.4, 2.0, 3.0):
+            tries = [_keys(shot, samples, yaws, b, soft, camera, distance * scale, o, victim) for b in spots]
+            good = [t for t in tries if min(x["dist"] for x in t) >= NEAR]
+            if good:
+                keys = min(good, key=lambda t: sum(x["dist"] for x in t))
+                break
+            best = max(tries, key=lambda t: min(x["dist"] for x in t))
+            keys = best if keys is None or min(x["dist"] for x in best) > min(x["dist"] for x in keys) else keys
+            if shot in ("pov_out", "killcam"):          # these have to start where they start
+                break
+    return [dict(keys[0], t=keys[0]["t"] - GUARD_SECONDS)] + keys + [dict(keys[-1], t=keys[-1]["t"] + GUARD_SECONDS)]
 
 
 def campath_xml(keys: list[dict]) -> str:
     """HLAE camera path file. Keys must be in time order."""
     keys = sorted(keys, key=lambda k: k["t"])
-    lines = ['<?xml version="1.0" encoding="utf-8"?>', "<campath>", "  <points>"]
+    # linear: HLAE's default (cubic) curve overshoots at hard cuts and between two clips
+    lines = ['<?xml version="1.0" encoding="utf-8"?>', '<campath positionInterp="linear" rotationInterp="sLinear" fovInterp="linear">', "  <points>"]
     for k in keys:
         a = {"t": f"{k['t']:.5f}", "x": f"{k['x']:.3f}", "y": f"{k['y']:.3f}", "z": f"{k['z']:.3f}",
              "fov": f"{k['fov']:.3f}", "rx": f"{k['roll']:.3f}", "ry": f"{k['pitch']:.3f}", "rz": f"{k['yaw']:.3f}"}
@@ -439,6 +525,8 @@ def settings(style: dict | None) -> dict:
     s = dict((style or {}).get("cinematic") or {})
     return {"hide_hud": bool(s.get("hide_hud", True)),
             "distance": min(2.5, max(0.4, float(s.get("distance", 1.0) or 1.0))),
+            "camera": s.get("camera") if s.get("camera") in CAMERA else None,
+            "timing": min(100.0, max(-100.0, float(s.get("timing") or 0))) / 1000,
             "view_command": str(s.get("view_command", "spec_mode 3") or "spec_mode 3"),
             "blur": -1 if s.get("blur", -1) in (None, "", "video", -1, "-1") else int(float(s["blur"]))}
 
@@ -467,41 +555,64 @@ def prepare(demo: str, clips: list[dict], style: dict | None, tickrate: int = 64
     for c, shot, (a, b) in todo:                            # the victim, a moment before he dies
         if SHOTS[shot][5]:
             lt = int(c.get("last_tick") or b)
-            requests.append((str(c["last_victim"]), max(0, lt - 2 * STEP_TICKS), lt - 1))
+            requests.append((str(c["last_victim"]), max(0, lt - 16), lt - 1))
     try:
         tracks = read_track(demo, requests)
     except Exception as e:
         for c, *_ in todo:
             c.pop("cine_window", None)
         return None, warns + [f"Cinematic shots skipped: could not read the player's movement from the demo ({e})."]
-    keys = []
+    made = []                                               # (clip, keys) of every shot
     for c, shot, (a, b) in todo:
+        who = f"{c.get('player', '?')} round {c.get('round', '?')}"
         samples = tracks.get((str(c["steamid"]), a, b)) or []
         victim = None
         if SHOTS[shot][5]:
             lt = int(c.get("last_tick") or b)
-            vs = tracks.get((str(c["last_victim"]), max(0, lt - 2 * STEP_TICKS), lt - 1)) or []
+            vs = tracks.get((str(c["last_victim"]), max(0, lt - 16), lt - 1)) or []
             victim = vs[-1] if vs else None
         if len(samples) < 3 or (SHOTS[shot][5] and victim is None):
             c.pop("cine_window", None)
-            warns.append(f"Cinematic shot skipped for {c.get('player', '?')} round {c.get('round', '?')}: "
-                         "the player (or the victim) is not alive during that time.")
+            warns.append(f"Cinematic shot skipped for {who}: the player (or the victim) is not alive during that time.")
             continue
+        cine = c["cine"]
+        camera = cine.get("camera") or (None if shot == "killcam" else opts["camera"])
+        kill = c.get("first_tick") if cine.get("where") == "first_kill" else c.get("last_tick") or c.get("first_tick")
+        keys = keyframes(shot, samples, opts["distance"], cine, victim, camera, int(kill) if kill else None)
+        if max(k["dist"] for k in keys) > FAR:
+            warns.append(f"Cinematic shot for {who}: he runs far away from the fixed camera. Make the shot shorter or use the camera \"{CAMERA['follow']}\".")
+        for k in keys:
+            k["t"] += opts["timing"]
         c["cine_window"] = (samples[0]["tick"], samples[-1]["tick"])
-        keys += keyframes(shot, samples, opts["distance"], c.get("cine"), victim)
-    if not keys:
+        made.append((c, keys))
+    # All shots share one camera path, in the order of the game clock, so two shots can't be on at the same moment.
+    made.sort(key=lambda m: m[1][1]["t"])
+    path, prev = [], None
+    for c, keys in made:
+        if prev and keys[1]["t"] <= prev[-2]["t"]:
+            c.pop("cine_window", None)
+            c.pop("cine_keys", None)
+            warns.append(f"Cinematic shot skipped for {c.get('player', '?')} round {c.get('round', '?')}: it happens at the same moment as another shot. "
+                         "Record it as a separate video.")
+            continue
+        if prev and keys[0]["t"] <= prev[-1]["t"]:          # close together: share the gap
+            mid = (prev[-2]["t"] + keys[1]["t"]) / 2
+            prev[-1]["t"], keys[0]["t"] = mid - 1e-4, mid + 1e-4
+        c["cine_keys"] = (len(path) + 1, len(path) + len(keys) - 2)      # numbers of its first and last real key in the file
+        path += keys
+        prev = keys
+    if not path:
         return None, warns
-    warns.append("Cinematic shots use HLAE's camera path and have not been tested in the game yet. "
-                 "The camera is not checked against walls, so it can pass through them.")
-    return campath_xml(keys), warns
+    warns.append("The cinematic camera is not checked against walls. If a wall is in the way, use Tweak > Angle or a smaller distance.")
+    return campath_xml(path), warns
 
 
-def preview(shot: str, distance: float = 1.0) -> dict:
-    """A top-down sketch of a shot for the Cinematic tab: a player walking along +X for 3 seconds and the camera path
-    around him. Units are Source units; the page only draws it."""
-    samples = [{"tick": i * STEP_TICKS, "t": i * STEP_TICKS / 64, "x": i * 9.0, "y": 0.0, "z": 0.0, "yaw": 0.0}
+def preview(shot: str, distance: float = 1.0, camera: str | None = None) -> dict:
+    """A top-down sketch of a shot for the Cinematic tab: a player who strafes and looks around for 3 seconds, and the camera.
+    Units are Source units; the page only draws it."""
+    samples = [{"tick": i * 8, "t": i / 8, "x": i * 9.0, "y": 22 * math.sin(i / 3.5), "z": 0.0, "yaw": 35 * math.sin(i / 5)}
                for i in range(24)]
     victim = {"x": 23 * 9.0 + 260, "y": 40.0, "z": 0.0, "yaw": 180.0}
-    keys = keyframes(shot, samples, distance, None, victim)[1:-1]
+    keys = keyframes(shot, samples, distance, None, victim, camera, focus=samples[-1]["tick"] if SHOTS[shot][5] else None)[1:-1]
     return {"player": [[s["x"], s["y"]] for s in samples],
             "cam": [[k["x"], k["y"], k["yaw"], k["fov"]] for k in keys]}

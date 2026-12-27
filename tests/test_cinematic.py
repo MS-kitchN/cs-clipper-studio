@@ -1,5 +1,5 @@
 """Cinematic shots: geometry, windows, camera path file, and the recording script."""
-import math, sys, unittest
+import math, sys, unittest, unittest.mock
 import xml.etree.ElementTree as ET
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -129,17 +129,41 @@ class FrontFollow(unittest.TestCase):
                         "yaw": 10 * math.sin(i / 5), "duck": 1.0 if 10 <= i <= 14 else 0.0})
         return out
 
-    def test_frontsway_is_in_front_low_and_looks_at_him(self):
-        for k, s in zip(C.keyframes("frontsway", self.moving())[1:-1], self.moving()):
-            self.assertLess(k["z"], 40)
-            self.assertGreater(math.hypot(k["x"] - s["x"], k["y"] - s["y"]), 100)
-            self.assertLess(k["pitch"], 0)                                      # looking up (negative pitch = up)
-            self.assertGreaterEqual(k["fov"], 95)
+    def spinning(self, n=60):
+        """runs and strafes while turning all the way round (what a rigid camera copies and a real one ignores)"""
+        return [{"tick": i * 2, "t": 100 + i / 32, "x": i * 5.0, "y": 40.0 * math.sin(i / 6), "z": 0.0, "yaw": (i * 9.0) % 360,
+                 "duck": 1.0 if 25 <= i <= 35 else 0.0} for i in range(n)]
 
-    def test_frontsway_rolls_both_ways(self):
+    def test_the_camera_never_turns_with_him(self):
+        for shot in ("frontsway", "headfollow"):
+            for track in (self.moving(), self.spinning()):
+                keys = C.keyframes(shot, track)[1:-1]
+                for angle in ("yaw", "pitch"):
+                    self.assertLess(max(k[angle] for k in keys) - min(k[angle] for k in keys), 0.01, (shot, angle))
+
+    def test_he_stays_in_one_spot_of_the_picture(self):
+        for shot, dist in (("frontsway", 72), ("headfollow", 52)):
+            track = [dict(s, duck=0.0) for s in self.spinning()]
+            offs = [(k["x"] - s["x"], k["y"] - s["y"], k["z"]) for k, s in zip(C.keyframes(shot, track)[1:-1], track)]
+            for o in offs:
+                self.assertLess(math.dist(o, offs[0]), 0.01, shot)              # same offset at every moment
+            self.assertAlmostEqual(math.hypot(offs[0][0], offs[0][1]), dist, places=3)
+
+    def test_crouching_lowers_the_camera_without_a_snap(self):
+        for shot in ("frontsway", "headfollow"):
+            z = [k["z"] for k in C.keyframes(shot, self.spinning())[1:-1]]
+            self.assertAlmostEqual(z[0] - z[30], 18, delta=0.5)
+            self.assertLess(max(abs(a - b) for a, b in zip(z, z[1:])), 9, shot)
+
+    def test_low_front_is_low_looks_up_and_is_tilted(self):
+        for k in C.keyframes("frontsway", self.moving()):
+            self.assertLess(k["z"], 40)
+            self.assertLess(k["pitch"], 0)                                      # negative = up
+            self.assertLess(k["roll"], -3)
+
+    def test_low_front_rocks_when_he_strafes(self):
         rolls = [k["roll"] for k in C.keyframes("frontsway", self.moving())]
-        self.assertGreater(max(rolls), 3)
-        self.assertLess(min(rolls), -3)
+        self.assertGreater(max(rolls) - min(rolls), 3)
 
     def test_mirror_flips_the_roll(self):
         a = [k["roll"] for k in C.keyframes("frontsway", self.moving())]
@@ -147,21 +171,9 @@ class FrontFollow(unittest.TestCase):
         for x, y in zip(a, b):
             self.assertAlmostEqual(x, -y, places=6)
 
-    def test_headfollow_keeps_a_fixed_distance_and_drops_when_crouching(self):
-        keys, track = C.keyframes("headfollow", self.moving())[1:-1], self.moving()
-        for k, s in zip(keys, track):
-            self.assertAlmostEqual(math.hypot(k["x"] - s["x"], k["y"] - s["y"]), 90, delta=0.01)
-        self.assertLess(keys[12]["z"], keys[2]["z"] - 10)
-
-    def test_headfollow_stays_in_front_of_where_he_looks(self):
-        keys = C.keyframes("headfollow", self.moving())[1:-1]
-        for k, s in zip(keys, self.moving()):
-            ahead = math.degrees(math.atan2(k["y"] - s["y"], k["x"] - s["x"]))
-            self.assertLess(abs((ahead - s["yaw"] + 180) % 360 - 180), 12)      # a little lag is fine
-
     def test_cut_jumps_in_a_hair_of_time(self):
         keys = C.keyframes("frontcut", self.moving())
-        jumps = [(a, b) for a, b in zip(keys, keys[1:]) if math.dist((a["x"], a["y"], a["z"]), (b["x"], b["y"], b["z"])) > 40]
+        jumps = [(a, b) for a, b in zip(keys, keys[1:]) if math.dist((a["x"], a["y"], a["z"]), (b["x"], b["y"], b["z"])) > 20 and b["t"] - a["t"] < 0.01]
         self.assertEqual(len(jumps), 1)
         a, b = jumps[0]
         self.assertLess(b["t"] - a["t"], 0.01)
@@ -174,19 +186,135 @@ class FrontFollow(unittest.TestCase):
 
     def test_sway_strength(self):
         roll = lambda sway: [k["roll"] for k in C.keyframes("frontsway", self.moving(), 1.0, {"sway": sway})]
-        for a, b, z, x in zip(roll(100), roll(200), roll(0), roll(300)):
-            self.assertAlmostEqual(b, 2 * a, places=6)
-            self.assertEqual(z, 0)
-            self.assertLessEqual(abs(x), C.MAX_SWAY)
+        for a, b, z in zip(roll(100), roll(200), roll(0)):
+            self.assertAlmostEqual(b - z, 2 * (a - z), places=6)
+            self.assertAlmostEqual(z, -12, places=6)                            # the constant tilt stays
         self.assertEqual(C.clean_options({})["sway"], 100)
         self.assertEqual(C.clean_options({"sway": 0})["sway"], 0)
 
     def test_swaying_shots_are_marked_for_the_page(self):
-        self.assertEqual({s["id"] for s in C.shot_list() if s["sway"]}, {"frontsway", "headfollow", "frontcut"})
+        self.assertEqual({s["id"] for s in C.shot_list() if s["sway"]}, {"frontsway", "frontcut"})
 
     def test_old_samples_without_crouch_still_work(self):
         for shot in ("frontsway", "headfollow", "frontcut"):
             self.assertTrue(C.keyframes(shot, walk()))
+
+
+class Mounts(unittest.TestCase):
+    """follow / path / world / still / turn: the same shot on a different kind of camera."""
+    track = FrontFollow.spinning
+
+    def keys(self, camera, shot="hero", **o):
+        return C.keyframes(shot, self.track(), 1.0, o, None, camera)[1:-1]
+
+    def spread(self, keys, *axes):
+        return max(max(k[a] for k in keys) - min(k[a] for k in keys) for a in axes)
+
+    def test_every_shot_works_with_every_camera(self):
+        for shot in C.SHOTS:
+            for camera in C.CAMERA:
+                ks = C.keyframes(shot, self.track(), 1.0, None, VICTIM, camera, 80)
+                self.assertEqual([k["t"] for k in ks], sorted(k["t"] for k in ks), (shot, camera))
+                self.assertTrue(all(math.isfinite(v) for k in ks for v in k.values()), (shot, camera))
+
+    def test_fixed_spot_stands_still_and_pans_to_him(self):
+        ks = self.keys("world", "tripod")
+        self.assertLess(self.spread(ks, "x", "y", "z"), 1e-6)
+        self.assertGreater(self.spread(ks, "yaw"), 10)
+        for k, s in zip(ks, self.track()):
+            want = math.degrees(math.atan2(s["y"] - k["y"], s["x"] - k["x"]))
+            self.assertLess(abs((k["yaw"] - want + 180) % 360 - 180), 6)
+
+    def test_he_never_runs_through_a_fixed_camera(self):
+        for shot in ("tripod", "floorcam", "slider", "hero", "headfollow", "frontsway"):
+            self.assertGreaterEqual(min(k["dist"] for k in self.keys("world", shot)), C.NEAR, shot)
+
+    def test_still_does_not_move_at_all(self):
+        self.assertLess(self.spread(self.keys("still", "tripod"), "x", "y", "z", "yaw", "pitch"), 1e-6)
+
+    def test_track_is_straight_and_steady(self):
+        ks = self.keys("path", "track")
+        steps = [(b["x"] - a["x"], b["y"] - a["y"]) for a, b in zip(ks, ks[1:])]
+        for s in steps:
+            self.assertLess(math.dist(s, steps[0]), 1e-6)
+        self.assertGreater(math.hypot(*steps[0]), 1)
+
+    def test_turn_still_turns_but_softly(self):
+        self.assertGreater(self.spread(self.keys("turn"), "yaw"), 300)
+
+    def test_lined_up_with_where_he_looks_at_the_kill(self):
+        ks = C.keyframes("hero", self.track(), 1.0, {"smooth": False}, None, "follow", 40)      # tick 40 = sample 20: he looks to 180
+        self.assertLess(ks[5]["x"], self.track()[4]["x"] - 50)
+
+    def test_angle_walks_the_camera_around_him(self):
+        a, b = self.keys("follow", "headfollow")[0], self.keys("follow", "headfollow", angle=90)[0]
+        self.assertAlmostEqual((b["yaw"] - a["yaw"]) % 360, 90, places=3)
+
+    def test_looseness_lets_him_drift(self):
+        s = self.track()
+        off = lambda loose: [k["y"] - p["y"] for k, p in zip(self.keys("follow", "headfollow", loose=loose), s)]
+        self.assertLess(max(off(0)) - min(off(0)), 0.01)
+        self.assertGreater(max(off(100)) - min(off(100)), 10)
+
+    def test_path_file_uses_straight_lines_between_keys(self):
+        root = ET.fromstring(C.campath_xml(self.keys("follow")).split("?>", 1)[1])
+        self.assertEqual((root.get("positionInterp"), root.get("rotationInterp"), root.get("fovInterp")), ("linear", "sLinear", "linear"))
+
+
+class Prepare(unittest.TestCase):
+    def run_it(self, *starts, **style):
+        clips = [{"steamid": "1", "player": "a", "round": i, "start_tick": s, "end_tick": s + 640, "cine": {"shot": "hero", "where": "start", "seconds": 3}}
+                 for i, s in enumerate(starts)]
+
+        def track(_demo, reqs):
+            return {r: [{"tick": t, "t": t / 64, "x": t * 1.0, "y": 0.0, "z": 0.0, "yaw": 0.0, "duck": 0.0} for t in range(r[1], r[2] + 1, 2)] for r in reqs}
+        with unittest.mock.patch.object(C, "read_track", track):
+            xml, warns = C.prepare("x.dem", clips, {"cinematic": style}, 64)
+        return clips, [float(p.get("t")) for p in ET.fromstring(xml.split("?>", 1)[1]).iter("p")], warns
+
+    def test_key_numbers_point_at_the_first_and_last_tick(self):
+        clips, times, _ = self.run_it(5000, 1000)                              # recorded out of order
+        for c in clips:
+            for key, tick in zip(c["cine_keys"], c["cine_window"]):
+                self.assertAlmostEqual(times[key], tick / 64, places=4)
+
+    def test_shots_close_together_do_not_mix(self):
+        clips, times, _ = self.run_it(1000, 1196)
+        self.assertEqual(times, sorted(times))
+        self.assertAlmostEqual(times[clips[1]["cine_keys"][0]], 1196 / 64, places=4)
+
+    def test_shots_at_the_same_moment_are_skipped_with_a_reason(self):
+        clips, _, warns = self.run_it(1000, 1050)
+        self.assertIn("cine_window", clips[0])
+        self.assertNotIn("cine_window", clips[1])
+        self.assertTrue(any("same moment" in w for w in warns))
+
+    def test_timing_moves_every_key(self):
+        a, b = self.run_it(1000)[1], self.run_it(1000, timing=32)[1]
+        for x, y in zip(a, b):
+            self.assertAlmostEqual(y - x, 0.032, places=4)
+
+
+class Clock(unittest.TestCase):
+    LOG = "12/26 {m}\n12/26 mirv_campath offset none|current ...\n12/26 Current value: {v}\n12/26 Examples:\n"
+
+    def check(self, value, sync=False):
+        out = []
+        with unittest.mock.patch.object(recorder, "save_config") as save, unittest.mock.patch.object(recorder, "CONFIG_PATH", Path(__file__)), \
+                unittest.mock.patch.object(recorder, "load_config", return_value={}):
+            recorder.check_camera_clock(self.LOG.format(m=recorder.CLOCK_MARK, v=value), {"cine_sync": sync}, out.append)
+        return out[0], save.called
+
+    def test_good_clock(self):
+        text, saved = self.check("0.015625")
+        self.assertIn("OK", text)
+        self.assertFalse(saved)
+
+    def test_wrong_clock_is_reported_and_fixed_for_next_time(self):
+        text, saved = self.check("-37.500000")
+        self.assertIn("did NOT play", text)
+        self.assertTrue(saved)
+        self.assertIn("corrected", self.check("-37.5", True)[0])
 
 
 class Options(unittest.TestCase):

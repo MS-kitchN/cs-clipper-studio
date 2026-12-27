@@ -114,10 +114,13 @@ function persist() {
     api('/api/state', { style: S.style, theme: S.theme, projects: S.projects, mapPics: S.mapPics, lastDemo: S.demo?.id || null }).catch(() => {});
   }, 500);
 }
-function persistCfg() {
+const cfgDirty = {};                                     // only what you changed is sent, so the page never undoes a setting the app changed itself
+function persistCfg(key) {
+  Object.assign(cfgDirty, key ? { [key]: S.cfg[key] } : S.cfg);
   clearTimeout(cfgTimer);
   cfgTimer = setTimeout(async () => {
-    try { const r = await api('/api/config', S.cfg); S.cfg = r.config; S.check = r.check; refreshChecks(); } catch (e) { fail(e); }
+    const send = { ...cfgDirty }; Object.keys(cfgDirty).forEach(k => delete cfgDirty[k]);
+    try { const r = await api('/api/config', send); S.cfg = r.config; S.check = r.check; refreshChecks(); } catch (e) { fail(e); }
   }, 600);
 }
 
@@ -604,7 +607,7 @@ function clipTitle(c) { const r = roundOf(c.round); return `${r ? roundName(r) :
 // Every clip can get one camera shot (stored on the clip as c.cine = {shot, where, seconds}). The shots themselves are
 // made in cinematic.py; this page only picks them. The little pictures are top-down sketches from /api/cinematic/preview.
 const cineCount = () => S.clips.filter(c => c.cine?.shot).length;
-const cineTweaked = cn => !!(cn.mirror || +cn.fov || +cn.height || +cn.tilt || cn.smooth === false || (cn.sway ?? 100) !== 100);
+const cineTweaked = cn => !!(cn.mirror || +cn.fov || +cn.height || +cn.tilt || +cn.angle || +cn.loose || cn.smooth === false || (cn.sway ?? 100) !== 100);
 function cineTweakDialog(i) {
   const c = S.clips[i], cn = c.cine, shot = S.meta.cinematic_shots.find(s => s.id === cn.shot);
   const num = (k, label, min, max, unit, def = 0) => `<label class="field">${label}<div class="slider"><input type="range" data-t="${k}" min="${min}" max="${max}" value="${+(cn[k] ?? def)}"><output>${+(cn[k] ?? def)}</output></div><span class="muted" style="font-size:11px">${unit}</span></label>`;
@@ -612,11 +615,12 @@ function cineTweakDialog(i) {
     title: `Tweak: ${shot?.name || 'shot'} \u00b7 clip ${i + 1}`,
     body: `<div class="col" style="gap:12px"><label class="check"><input type="checkbox" data-t="mirror" ${cn.mirror ? 'checked' : ''}> Mirror (swap left and right)</label>
       <label class="check"><input type="checkbox" data-t="smooth" ${cn.smooth === false ? '' : 'checked'}> Smooth start and end <span class="muted">(off = constant speed)</span></label>
-      ${num('fov', 'Lens (field of view)', -40, 40, 'negative = zoomed in, positive = wider')}${num('height', 'Camera height', -60, 200, 'game units up (+) or down (-)')}${num('tilt', 'Tilt (roll)', -30, 30, 'degrees, a constant slant ("dutch angle")')}${shot?.sway ? num('sway', 'Sway strength', 0, 300, 'percent: 100 = normal, 200 = twice as strong, 0 = level camera', 100) : ''}
+      ${num('angle', 'Camera angle', -180, 180, 'degrees around him: 0 = as designed, 90 = from the side, 180 = from the other side (use it to avoid a wall or get a better background)')}${num('loose', 'Looseness', 0, 100, 'percent: 0 = glued to him, higher = the camera floats and he drifts in the picture')}
+      ${num('fov', 'Lens (field of view)', -40, 40, 'negative = zoomed in, positive = wider')}${num('height', 'Camera height', -60, 200, 'game units up (+) or down (-)')}${num('tilt', 'Tilt (roll)', -30, 30, 'degrees, a constant slant ("dutch angle")')}${shot?.sway ? num('sway', 'Sway strength', 0, 300, 'percent: 100 = normal, 200 = rocks twice as much, 0 = no rocking', 100) : ''}
       <label class="check"><input type="checkbox" id="tw-all"> Use these tweaks on every clip with a shot</label></div>`,
-    actions: [{ label: 'Reset', fn: () => { ['mirror', 'fov', 'height', 'tilt', 'smooth', 'sway'].forEach(k => delete cn[k]); persist(); renderStudio(); } }, { label: 'Done', primary: true, fn: () => {
+    actions: [{ label: 'Reset', fn: () => { ['mirror', 'fov', 'height', 'tilt', 'smooth', 'sway', 'angle', 'loose'].forEach(k => delete cn[k]); persist(); renderStudio(); } }, { label: 'Done', primary: true, fn: () => {
       const m = $('#overlay-root .modal'), t = k => $(`[data-t="${k}"]`, m), all = $('#tw-all', m).checked;
-      const v = { mirror: t('mirror').checked, smooth: t('smooth').checked, fov: +t('fov').value, height: +t('height').value, tilt: +t('tilt').value, ...(t('sway') ? { sway: +t('sway').value } : {}) };
+      const v = { mirror: t('mirror').checked, smooth: t('smooth').checked, fov: +t('fov').value, height: +t('height').value, tilt: +t('tilt').value, angle: +t('angle').value, loose: +t('loose').value, ...(t('sway') ? { sway: +t('sway').value } : {}) };
       (all ? S.clips.filter(x => x.cine) : [c]).forEach(x => Object.assign(x.cine, v));
       persist(); renderStudio();
     } }],
@@ -624,9 +628,9 @@ function cineTweakDialog(i) {
   });
 }
 const CINE_SKETCH = {};                                   // shot id -> sketch data (cached per distance)
-async function cineSketch(shot, distance) {
-  const key = shot + '@' + distance;
-  return CINE_SKETCH[key] ||= await api('/api/cinematic/preview', { shot, distance });
+async function cineSketch(shot, distance, camera) {
+  const key = `${shot}@${distance}@${camera}`;
+  return CINE_SKETCH[key] ||= await api('/api/cinematic/preview', { shot, distance, camera });
 }
 function cineSvg(d, w = 150, h = 96) {                   // player path = grey dots, camera path = accent line, triangles = where the camera points
   const pts = [...d.player, ...d.cam.map(c => [c[0], c[1]])];
@@ -642,31 +646,35 @@ function cineSvg(d, w = 150, h = 96) {                   // player path = grey d
     ${tri(d.cam[0], 'var(--accent)')}${tri(d.cam[d.cam.length - 1], 'var(--accent)')}</svg>`;
 }
 function renderCinematic() {
-  const body = $('#tabbody'), shots = S.meta.cinematic_shots, where = S.meta.cinematic_where, cs = S.style.cinematic;
+  const body = $('#tabbody'), shots = S.meta.cinematic_shots, where = S.meta.cinematic_where, cs = S.style.cinematic, cams = S.meta.cinematic_camera;
   const opts = (sel) => `<option value="">No shot</option>` + shots.map(s => `<option value="${s.id}" ${sel === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
   const rows = S.clips.map((c, i) => {
     const cn = c.cine || {}, def = shots.find(s => s.id === cn.shot);
     return `<tr data-i="${i}"><td class="n">${i + 1}</td><td><b>${esc(clipTitle(c).replace('Round ', 'R'))}</b> ${esc(c.player)}<div class="muted" style="font-size:11px">${esc(c.label || '')} \u00b7 ${secs(c.end_tick - c.start_tick).toFixed(1)}s</div></td>
       <td><select data-f="shot">${opts(cn.shot)}</select></td>
+      <td><select data-f="camera" ${cn.shot ? '' : 'disabled'}><option value="">${def ? `Default (${esc(cams[def.victim || !cams[cs.camera] ? def.camera : cs.camera])})` : 'Default'}</option>${Object.entries(cams).map(([k, v]) => `<option value="${k}" ${cn.camera === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></td>
       <td><select data-f="where" ${cn.shot ? '' : 'disabled'}>${Object.entries(where).map(([k, v]) => `<option value="${k}" ${(cn.where || def?.where) === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></td>
       <td><input type="number" data-f="seconds" min="1" max="30" step="0.5" style="width:70px" value="${cn.seconds || def?.seconds || ''}" ${cn.shot ? '' : 'disabled'}> <span class="muted">s</span></td>
       <td><button class="btn sm" data-tw ${cn.shot ? '' : 'disabled'}>${cineTweaked(cn) ? 'Tweaked' : 'Tweak'}</button></td></tr>`;
   }).join('');
   body.innerHTML = `
-    <div class="card cine-note"><b>Third-person camera shots.</b> <span class="muted">Pick a shot for a clip and the recorder flies the camera around the player for a few seconds (HLAE camera path), then goes back to his eyes. The player's model is shown and the HUD can be hidden.</span>
-      <div class="muted" style="margin-top:6px">${I('shield', 'sm')} Still CS2 with <code>-insecure</code>, offline demos only. <span class="pill warn" title="Camera paths in CS2 depend on the HLAE version. Test one short clip first.">Not tested in the game yet</span> The camera is not checked against walls.</div></div>
+    <div class="card cine-note"><b>Third-person camera shots.</b> <span class="muted">Pick a shot for a clip and the recorder films the player from outside for a few seconds (HLAE camera path), then goes back to his eyes. By default the camera keeps its own direction: he turns, the camera doesn't. The player's model is shown and the HUD can be hidden.</span>
+      <div class="muted" style="margin-top:6px">${I('shield', 'sm')} Still CS2 with <code>-insecure</code>, offline demos only. The camera is not checked against walls.</div></div>
     <div class="cine-grid" id="cine-grid">${shots.map(s => `<div class="cine-card" data-shot="${s.id}"><div class="cine-pic" data-pic="${s.id}"></div><b>${esc(s.name)}</b><div class="muted">${esc(s.blurb)}</div>
       <div class="row" style="margin-top:8px"><button class="btn sm" data-all="${s.id}" ${S.clips.length ? '' : 'disabled'}>Use on all clips</button></div></div>`).join('')}</div>
     <div class="card" style="margin-top:14px"><h3>Settings for all shots</h3><div class="grid3">
+      <label class="field">How the camera moves <select data-k="style.cinematic.camera"><option value="auto">Best for each shot</option>${Object.entries(cams).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select><span class="muted" style="font-size:11px">Each clip can have its own in the list below.</span></label>
       <label class="field">Camera distance <div class="slider"><input type="range" data-k="style.cinematic.distance" min="0.5" max="2" step="0.05"><output></output></div><span class="muted" style="font-size:11px">1 = default, higher keeps the camera farther away (helps in narrow spots)</span></label>
       <div class="field"><label class="check" style="margin-top:22px"><input type="checkbox" data-k="style.cinematic.hide_hud"> Hide the HUD during shots</label></div>
       <label class="field">Camera command <span class="muted" style="font-size:11px">(switches CS2 to the third-person view)</span><input type="text" data-k="style.cinematic.view_command"></label>
-      <label class="field">Motion blur for clips with a shot <select data-k="style.cinematic.blur"><option value="video">Same as the video</option><option value="0">Off</option><option value="300">Light (300 fps)</option><option value="600">Medium (600 fps)</option><option value="900">Strong (900 fps)</option></select><span class="muted" style="font-size:11px">Applies to the whole clip. Higher = smoother camera moves, longer recording.</span></label></div></div>
+      <label class="field">Motion blur for clips with a shot <select data-k="style.cinematic.blur"><option value="video">Same as the video</option><option value="0">Off</option><option value="300">Light (300 fps)</option><option value="600">Medium (600 fps)</option><option value="900">Strong (900 fps)</option></select><span class="muted" style="font-size:11px">Applies to the whole clip. Higher = smoother camera moves, longer recording.</span></label>
+      <label class="field">Follow timing <div class="slider"><input type="range" data-k="style.cinematic.timing" min="-60" max="60" step="4"><output></output></div><span class="muted" style="font-size:11px">milliseconds. If he slips to one side of the picture whenever he starts or stops moving, try 16 or 32.</span></label>
+      <div class="field"><label class="check" style="margin-top:22px"><input type="checkbox" data-k="cfg.cine_sync"> Sync camera to game clock</label><span class="muted" style="font-size:11px">Turn on if every shot looks like normal spectating. The job log tells you after each recording.</span></div></div></div>
     <div class="card flush" style="margin-top:14px"><div class="seq-h" style="padding:12px 16px 0"><b>Clips</b><span class="muted">${cineCount()} of ${S.clips.length} with a shot</span><span class="grow"></span><button class="btn sm" id="cine-none" ${cineCount() ? '' : 'disabled'}>Remove all shots</button></div>
-      ${S.clips.length ? `<table class="seq cine-tbl"><thead><tr><th></th><th>Clip</th><th>Shot</th><th>When</th><th>Length</th><th>Tweaks</th></tr></thead><tbody>${rows}</tbody></table>`
+      ${S.clips.length ? `<table class="seq cine-tbl"><thead><tr><th></th><th>Clip</th><th>Shot</th><th>Camera</th><th>When</th><th>Length</th><th>Tweaks</th></tr></thead><tbody>${rows}</tbody></table>`
         : `<div class="empty-small">No sequences yet. Add clips in the Video generator tab (Create sequences), then come back here.</div>`}</div>`;
-  wire(body, () => $$('[data-pic]', body).forEach(drawPic));
-  const drawPic = async el => { try { el.innerHTML = cineSvg(await cineSketch(el.dataset.pic, S.style.cinematic.distance)); } catch { /* the sketch is optional */ } };
+  wire(body, k => (k === 'style.cinematic.camera' ? renderStudio() : $$('[data-pic]', body).forEach(drawPic)));
+  const drawPic = async el => { try { el.innerHTML = cineSvg(await cineSketch(el.dataset.pic, S.style.cinematic.distance, shots.find(s => s.id === el.dataset.pic).victim ? null : cs.camera)); } catch { /* the sketch is optional */ } };
   $$('[data-pic]', body).forEach(drawPic);
   $$('[data-all]', body).forEach(b => b.onclick = () => { const s = shots.find(x => x.id === b.dataset.all); S.clips.forEach(c => { c.cine = { shot: s.id, where: s.where, seconds: s.seconds }; }); persist(); renderStudio(); toast(`${s.name} set on ${S.clips.length} clip${S.clips.length > 1 ? 's' : ''}`, 'ok'); });
   $('#cine-none', body) && ($('#cine-none', body).onclick = () => { S.clips.forEach(c => { delete c.cine; }); persist(); renderStudio(); });
@@ -674,6 +682,7 @@ function renderCinematic() {
   $$('tr[data-i] [data-f]', body).forEach(el => el.onchange = () => {
     const c = S.clips[+el.closest('tr').dataset.i], f = el.dataset.f;
     if (f === 'shot') { const s = shots.find(x => x.id === el.value); if (s) c.cine = { shot: s.id, where: s.where, seconds: s.seconds }; else delete c.cine; }
+    else if (c.cine && f === 'camera') { if (el.value) c.cine.camera = el.value; else delete c.cine.camera; }
     else if (c.cine) c.cine[f] = f === 'seconds' ? Math.min(30, Math.max(1, +el.value || 3)) : el.value;
     persist(); renderStudio();
   });
@@ -1021,7 +1030,7 @@ function wire(root, onChange) {
       else if ('bool' in el.dataset) nv = el.value === 'true';
       else nv = el.value;
       set(S, k, nv); show(nv);
-      k.startsWith('cfg.') ? persistCfg() : persist();
+      k.startsWith('cfg.') ? persistCfg(k.slice(4)) : persist();
       onChange && onChange(k, nv);
     });
   });
@@ -1483,7 +1492,7 @@ function skyDialog(after) {
 
 // ============================================================ queue
 async function refreshQueue() {
-  try { const q = await api('/api/queue'); S.jobs = q.jobs; S.running = q.running; renderRail(); renderStatus(); } catch { /* server busy */ }
+  try { const q = await api('/api/queue'); S.jobs = q.jobs; S.running = q.running; if (S.cfg && q.cine_sync != null && !Object.keys(cfgDirty).length) S.cfg.cine_sync = q.cine_sync; renderRail(); renderStatus(); } catch { /* server busy */ }
 }
 let queueTimer;
 async function pollQueue() {
@@ -1603,7 +1612,7 @@ function renderSettings() {
   wire(m);
   $$('[data-browse]', m).forEach(b => b.onclick = async () => {
     const p = await pickFile(b.dataset.kind, 'Choose', JSON.parse(b.dataset.types)); if (!p) return;
-    S.cfg[b.dataset.browse] = p; $(`[data-k="cfg.${b.dataset.browse}"]`, m).value = p; persistCfg();
+    S.cfg[b.dataset.browse] = p; $(`[data-k="cfg.${b.dataset.browse}"]`, m).value = p; persistCfg(b.dataset.browse);
   });
   $$('[data-mode]', m).forEach(b => b.onclick = () => setMode(b.dataset.mode));
   $$('[data-accent]', m).forEach(b => b.onclick = () => { S.theme.accent = b.dataset.accent; applyTheme(S.theme); persist(); renderSettings(); });

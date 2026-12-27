@@ -49,7 +49,7 @@ WEB = paths.RES_DIR / "web"
 STATE_FILE = HERE / "studio_state.json"
 QUEUE_FILE = HERE / "queue.json"
 PORT = 8765
-VERSION = "3.12"
+VERSION = "3.13"
 
 LOCK = threading.RLock()
 
@@ -463,7 +463,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/state":
                 return self._json(self.api_state())
             if path == "/api/queue":
-                return self._json({"jobs": [QUEUE.brief(j) for j in QUEUE.jobs], "running": QUEUE.running})
+                return self._json({"jobs": [QUEUE.brief(j) for j in QUEUE.jobs], "running": QUEUE.running,
+                                   "cine_sync": bool(recorder.load_config().get("cine_sync"))})
             if path.startswith("/api/queue/") and path.count("/") == 3:
                 j = QUEUE.find(path.split("/")[3])
                 return self._json(QUEUE.brief(j, int(q.get("log_from", ["0"])[0])))
@@ -529,7 +530,7 @@ class Handler(BaseHTTPRequestHandler):
             "world_tints": {k: v[0] for k, v in effects.WORLD_TINTS.items()},
             "sky_presets": recorder.SKY_PRESETS,
             "corners": list(input_overlay.CORNERS),
-            "cinematic_shots": cinematic.shot_list(), "cinematic_where": cinematic.WHERE,
+            "cinematic_shots": cinematic.shot_list(), "cinematic_where": cinematic.WHERE, "cinematic_camera": cinematic.CAMERA,
             "talking_positions": talking.POSITIONS,
             "version": VERSION, "platform": sys.platform,
         }
@@ -609,7 +610,7 @@ class Handler(BaseHTTPRequestHandler):
             shot = d.get("shot")
             if shot not in cinematic.SHOTS:
                 raise ValueError("unknown shot")
-            return cinematic.preview(shot, min(2.5, max(0.4, float(d.get("distance") or 1.0))))
+            return cinematic.preview(shot, min(2.5, max(0.4, float(d.get("distance") or 1.0))), d.get("camera"))
         if path == "/api/preview/inputs":
             h = min(4320, max(540, int(d.get("height") or 1080)))               # the close-up asks for a bigger picture
             im = input_overlay.draw(set(d.get("pressed") if d.get("pressed") is not None else ["W", "A", "M1"]), d.get("inputs") or {}, h)
