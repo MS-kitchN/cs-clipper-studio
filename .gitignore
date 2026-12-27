@@ -15,3 +15,4 @@ map_images/
 app.log
 *.spec
 cs2_config/
+updates/

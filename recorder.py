@@ -62,6 +62,7 @@ DEFAULT_CONFIG = {
     "output_dir": str(HERE / "recordings"),
     "ffmpeg_path": "",           # empty = HLAE's bundled FFmpeg, or the one on PATH
     "auto_launch": True,         # False = only print the values for HLAE's Custom Loader window
+    "check_updates": True,       # look for a newer version on GitHub when the app starts (updater.py)
     "own_cfg_folder": True,      # True = the recording scripts stay in the app's folder (cs2_folder.py), not in game/csgo/cfg
     "cine_sync": False,          # True = line the camera path up with the game clock at every shot (switched on by check_camera_clock)
     "extra_launch_args": "",

@@ -104,7 +104,7 @@ const S = {
   cfg: null, check: null, meta: null, lib: [], demo: null, player: null, sel: new Set(), clips: [], style: null, theme: null,
   screen: 'studio', tab: 'players', jobs: [], running: false, projects: {}, clipSel: null, hover: null,
   open: {}, // queue: which job logs are expanded
-  demoSettings: 'shared',                                // 'shared': one look for every demo, 'separate': each demo keeps its own
+  update: null, demoSettings: 'shared',                                // 'shared': one look for every demo, 'separate': each demo keeps its own
   wm: null, mapPics: {}, floor: 'both', radarImgs: {}, side: {}, safetyAck: false,
 };
 let persistTimer, cfgTimer;
@@ -165,11 +165,55 @@ function renderRail() {
 function renderStatus() {
   const lastSafe = [...S.jobs].reverse().find(j => j.safety?.insecure);
   const verified = lastSafe?.safety.insecure === 'verified';
-  $('#statusbar').innerHTML = `<button class="brandchip" id="about-btn" title="About cs-clipper Studio"><img src="/web/assets/logo.svg" alt=""> cs-clipper Studio <b>v${esc(S.meta?.version || '')}</b></button><button class="safe" id="safe-btn" title="Click for details">${I('shield')} CS2 is always launched with -insecure (VAC off)${verified ? ' \u00b7 verified on the last run' : ''}</button>
+  $('#statusbar').innerHTML = `<button class="brandchip" id="about-btn" title="About cs-clipper Studio"><img src="/web/assets/logo.svg" alt=""> cs-clipper Studio <b>v${esc(S.meta?.version || '')}</b></button>${updateReady() ? `<button class="updchip" id="upd-btn">Update to v${esc(S.update.latest)}</button>` : ''}<button class="safe" id="safe-btn" title="Click for details">${I('shield')} CS2 is always launched with -insecure (VAC off)${verified ? ' \u00b7 verified on the last run' : ''}</button>
     <span>HLAE ${S.check?.hlae_version || 'not found'}</span><span class="right muted">Runs on this computer</span>`;
   $('#safe-btn').onclick = safetyDialog;
   $('#about-btn').onclick = aboutDialog;
+  if ($('#upd-btn')) $('#upd-btn').onclick = updateDialog;
 }
+// ------------------------------------------------------------ updates (updater.py does the work)
+const updateReady = () => !!(S.update?.newer && S.update.ready);
+async function checkUpdates(force) {
+  S.update = await api('/api/update/check', { force });
+  renderStatus();
+  return S.update;
+}
+function updateDialog() {
+  const u = S.update;
+  modal({
+    title: `Version ${u.latest} is available`,
+    body: `<p style="margin:0 0 10px">You have version ${esc(u.current)}.</p>${u.notes.trim() ? `<div class="section-title">What's new</div><div class="relnotes">${esc(u.notes.trim())}</div>` : ''}
+      <p class="muted" style="margin:12px 0 0">${u.can_install ? 'The app downloads the new version from GitHub, checks it, and restarts. Your settings, demos and recordings stay.' : 'This copy runs from source, so it cannot replace itself. Download the new version from GitHub.'}</p>
+      <p style="margin:8px 0 0"><a href="${esc(u.page)}" target="_blank" rel="noopener">Open the download page</a></p>`,
+    actions: [{ label: 'Later' }, ...(u.can_install ? [{ label: 'Install and restart', primary: true, fn: () => { installUpdate(); } }] : [])],
+  });
+}
+async function installUpdate() {
+  const b = busy('Updating cs-clipper Studio'), wait = ms => new Promise(r => setTimeout(r, ms));
+  try {
+    const { task } = await api('/api/update/install', {});
+    for (;;) {
+      await wait(400);
+      const t = await api('/api/task/' + task);
+      b.set(t.progress * 0.9, t.text);
+      if (t.done) { if (t.error) throw new Error(t.error); break; }
+    }
+    b.set(0.93, 'Restarting. This takes a few seconds.');
+    await api('/api/update/restart', {});
+    const old = S.meta.version;
+    let gone = false;
+    for (let n = 0; n < 120; n++) {                        // wait for the app to come back, then load its new page
+      await wait(700);
+      try {
+        const p = await (await fetch('/api/ping')).json();
+        if (p.version !== old) return location.reload();
+        if (gone) throw Object.assign(new Error('The update could not be installed, so the old version was kept. Try again, or use the download page.'), { final: true });
+      } catch (e) { if (e.final) throw e; gone = true; }
+    }
+    throw new Error('The app did not come back. Close this window and start cs-clipper Studio again.');
+  } catch (e) { fail(e); } finally { b.done(); }
+}
+
 function aboutDialog() {
   modal({
     title: 'About', actions: [{ label: 'Close', primary: true }],
@@ -1636,6 +1680,10 @@ function renderSettings() {
       <label class="field">Video settings<select id="demo-settings"><option value="shared">Same for every demo</option><option value="separate">Separate for each demo (new demos start with the defaults)</option></select></label>
       <div class="muted" id="ds-hint"></div>
       <button class="btn" id="ds-copy" style="align-self:flex-start">Copy this demo's settings to all demos</button></div>
+    <div class="card col"><h3>Updates</h3>
+      <div>You have version <b>${esc(S.meta.version)}</b>. <span class="muted" id="upd-msg"></span></div>
+      <div class="row"><button class="btn" id="upd-check">Check for updates</button><button class="btn primary" id="upd-show" hidden>Show update</button></div>
+      <label class="check"><input type="checkbox" data-k="cfg.check_updates"> Check when the app starts <span class="muted">(asks GitHub for the newest version; nothing about you or your demos is sent)</span></label></div>
     <div class="card col"><h3>Appearance</h3>
       <div><div class="muted" style="margin-bottom:6px">Mode</div><div class="seg" id="mode-seg">${[['dark', 'Dark'], ['light', 'Light'], ['system', 'Same as Windows']].map(([v, t]) => `<button data-mode="${v}" class="${S.theme.mode === v ? 'on' : ''}">${t}</button>`).join('')}</div></div>
       <div><div class="muted" style="margin-bottom:6px">Accent color <span style="font-size:11px">(selection, sliders, links)</span></div>
@@ -1653,6 +1701,18 @@ function renderSettings() {
   $$('[data-accent]', m).forEach(b => b.onclick = () => { S.theme.accent = b.dataset.accent; applyTheme(S.theme); persist(); renderSettings(); });
   $('#accent-custom').oninput = e => { S.theme.accent = 'custom'; S.theme.custom = e.target.value; applyTheme(S.theme); persist(); };
   $('#hud-lab').onclick = runHudTest;
+  const updShow = () => {
+    const u = S.update;
+    $('#upd-msg', m).textContent = !u ? '' : !u.newer ? 'That is the newest one.' : u.ready ? `Version ${u.latest} is available.` : `Version ${u.latest} is being built. Try again in 15 minutes.`;
+    $('#upd-show', m).hidden = !updateReady();
+  };
+  $('#upd-show', m).onclick = updateDialog;
+  $('#upd-check', m).onclick = async e => {
+    e.target.disabled = true; $('#upd-msg', m).textContent = 'Checking ...';
+    try { await checkUpdates(true); updShow(); } catch (err) { $('#upd-msg', m).textContent = err.message; }
+    e.target.disabled = false;
+  };
+  updShow();
   const ds = $('#demo-settings', m), dsShow = () => {
     ds.value = S.demoSettings;
     $('#ds-hint', m).textContent = S.demoSettings === 'separate'
@@ -1707,6 +1767,7 @@ async function boot() {
     render();
     if (last && S.lib.some(d => d.id === last)) await selectDemo(last);
     pollQueue();
+    if (S.cfg.check_updates !== false) checkUpdates(false).then(() => updateReady() && toast(`Version ${S.update.latest} is available`, '', { label: 'Show', fn: updateDialog })).catch(() => { /* offline or no public release: stay quiet */ });
   } catch (e) { $('#main').innerHTML = `<div class="card" style="max-width:560px"><b>Could not start.</b><div class="muted">${esc(e.message)}</div></div>`; }
 }
 boot();

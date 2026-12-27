@@ -43,6 +43,7 @@ import recorder
 import skins
 import talking
 import taskbar_icon
+import updater
 
 HERE = paths.DATA_DIR
 mimetypes.add_type("image/webp", ".webp")
@@ -50,7 +51,7 @@ WEB = paths.RES_DIR / "web"
 STATE_FILE = HERE / "studio_state.json"
 QUEUE_FILE = HERE / "queue.json"
 PORT = 8765
-VERSION = "3.15"
+VERSION = "3.16"
 
 LOCK = threading.RLock()
 
@@ -156,6 +157,54 @@ def start_load(path: str) -> str:
 
     threading.Thread(target=work, daemon=True).start()
     return tid
+
+
+# ------------------------------------------------------------------ updates (updater.py)
+UPDATE = {"info": None, "at": 0.0, "folder": None, "quit": False}
+
+
+def update_check(force: bool) -> dict:
+    """What GitHub says about the newest version; asked at most once an hour unless you press the button."""
+    if force or not UPDATE["info"] or time.time() - UPDATE["at"] > 3600:
+        UPDATE["info"], UPDATE["at"] = updater.check(VERSION), time.time()
+    return {k: v for k, v in UPDATE["info"].items() if k != "files"}
+
+
+def update_install() -> str:
+    """Download and verify the update in the background. Nothing is replaced yet."""
+    if not updater.can_install():
+        raise RuntimeError("Only the installed app can update itself. Use the download page.")
+    if QUEUE.running:
+        raise RuntimeError("A video is being recorded. Install the update when it is finished.")
+    if not updater.writable(Path(sys.executable).parent):
+        raise RuntimeError("The app's folder is write-protected. Move it out of Program Files, or use the download page.")
+    if any(t.get("update") and not t["done"] for t in TASKS.values()):
+        raise RuntimeError("The update is already being downloaded.")
+    update_check(False)
+    tid = uuid.uuid4().hex[:8]
+    t = TASKS[tid] = {"progress": 0.0, "text": "Starting", "done": False, "error": None, "result": None, "update": True}
+
+    def work():
+        try:
+            UPDATE["folder"] = updater.download(UPDATE["info"], lambda f, s: t.update(progress=f, text=s))
+            t["result"] = UPDATE["info"]["latest"]
+        except Exception as e:                               # noqa: BLE001 - shown in the UI
+            traceback.print_exc()
+            t["error"] = str(e) or e.__class__.__name__
+        t["done"] = True
+
+    threading.Thread(target=work, daemon=True).start()
+    return tid
+
+
+def update_restart() -> None:
+    """Hand over to the downloaded version and quit (main() sees UPDATE["quit"])."""
+    if not UPDATE["folder"]:
+        raise RuntimeError("There is no downloaded update.")
+    if QUEUE.running:
+        raise RuntimeError("A video is being recorded. Install the update when it is finished.")
+    updater.restart(UPDATE["folder"], Path(sys.executable).parent)
+    UPDATE["quit"] = True
 
 
 def demo_brief(d: dict) -> dict:
@@ -481,7 +530,7 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith("/api/demo/"):
                 return self._json(get_demo(path.split("/")[3]))
             if path == "/api/ping":
-                return self._json({"ok": True, "app": "cs-clipper-studio"})
+                return self._json({"ok": True, "app": "cs-clipper-studio", "version": VERSION})
             if path == "/api/alive":
                 PRESENCE["last"], PRESENCE["seen"] = time.time(), True
                 return self._json({"ok": True})
@@ -681,6 +730,13 @@ class Handler(BaseHTTPRequestHandler):
                     raise RuntimeError("Nothing there yet.")
                 open_path(target)
                 return None
+        if path == "/api/update/check":
+            return update_check(bool(d.get("force")))
+        if path == "/api/update/install":
+            return {"task": update_install()}
+        if path == "/api/update/restart":
+            update_restart()
+            return None
         if path == "/api/open":
             p = Path(d["path"])
             if p.exists():
@@ -812,6 +868,12 @@ def main():
     if paths.FROZEN:                                 # windowed exe has no console: keep a log file instead
         log = open(HERE / "app.log", "a", buffering=1, encoding="utf-8")
         sys.stdout = sys.stderr = log
+    if len(sys.argv) > 3 and sys.argv[1] == "--apply-update":      # this is the new version, finishing the update
+        updater.apply(Path(sys.executable).parent, Path(sys.argv[2]), int(sys.argv[3]))
+        return
+    after_update = "--updated" in sys.argv or "--update-failed" in sys.argv
+    if after_update:
+        threading.Thread(target=updater.clean_up, daemon=True).start()
     other = _already_running()
     if other and "--no-window" not in sys.argv:
         print(f"Already running on port {other}; opening a window for it.")
@@ -833,7 +895,12 @@ def main():
 
     started = time.time()
     if "--no-window" not in sys.argv and "--watch" not in sys.argv:
-        open_window(url)
+        for _ in range(40 if after_update else 0):             # the window from before the update is still there and reconnects
+            if PRESENCE["seen"]:
+                break
+            time.sleep(0.25)
+        if not PRESENCE["seen"]:
+            open_window(url)
         taskbar_icon.keep(f"cs-clipper Studio v{VERSION}", WEB / "assets" / "icon.ico")
     try:
         if "--no-window" in sys.argv:
@@ -842,6 +909,8 @@ def main():
         warned = False
         while True:                                  # quit when the window is gone (but never during a render)
             time.sleep(1)
+            if UPDATE["quit"]:
+                break
             if not window_gone(time.time(), started):
                 continue
             if QUEUE.running:
