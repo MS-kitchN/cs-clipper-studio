@@ -104,14 +104,23 @@ const S = {
   cfg: null, check: null, meta: null, lib: [], demo: null, player: null, sel: new Set(), clips: [], style: null, theme: null,
   screen: 'studio', tab: 'players', jobs: [], running: false, projects: {}, clipSel: null, hover: null,
   open: {}, // queue: which job logs are expanded
+  demoSettings: 'shared',                                // 'shared': one look for every demo, 'separate': each demo keeps its own
   wm: null, mapPics: {}, floor: 'both', radarImgs: {}, side: {}, safetyAck: false,
 };
 let persistTimer, cfgTimer;
+function saveProject() {                                  // remember the open demo's clips (and its own settings)
+  if (!S.demo) return;
+  const p = S.projects[S.demo.id] = { ...S.projects[S.demo.id], clips: S.clips, player: S.player };
+  if (S.demoSettings === 'separate') p.style = clone(S.style);
+}
+function loadDemoStyle(id) {                              // separate settings: the demo's own, or the defaults for a new demo
+  if (S.demoSettings === 'separate') S.style = deepMerge(clone(S.meta.defaults), clone(S.projects[id]?.style || {}));
+}
 function persist() {
   clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
-    if (S.demo) S.projects[S.demo.id] = { clips: S.clips, player: S.player };
-    api('/api/state', { style: S.style, theme: S.theme, projects: S.projects, mapPics: S.mapPics, lastDemo: S.demo?.id || null }).catch(() => {});
+    saveProject();
+    api('/api/state', { demoSettings: S.demoSettings, style: S.style, theme: S.theme, projects: S.projects, mapPics: S.mapPics, lastDemo: S.demo?.id || null }).catch(() => {});
   }, 500);
 }
 const cfgDirty = {};                                     // only what you changed is sent, so the page never undoes a setting the app changed itself
@@ -270,31 +279,47 @@ async function pickFile(kind, title, types) {
   catch { return askPath(title, 'The file dialog is not available here. Paste the full path:'); }
 }
 async function openDemoDialog() {
-  const p = await pickFile('file', 'Choose a CS2 demo', [['CS2 demo (.dem, .dem.zst, .dem.bz2)', '*.dem *.zst *.bz2']]);
-  if (p) openDemoPath(p);
+  let paths;
+  try { paths = (await api('/api/browse', { kind: 'files', title: 'Choose one or more CS2 demos', types: [['CS2 demo (.dem, .dem.zst, .dem.bz2)', '*.dem *.zst *.bz2']] })).paths; }
+  catch { const p = await askPath('Choose a CS2 demo', 'The file dialog is not available here. Paste the full path:'); paths = p ? [p] : []; }
+  if (paths.length) openDemoPaths(paths);
 }
 function busy(text) {
   const el = document.createElement('div'); el.className = 'busy';
   el.innerHTML = `<div class="box"><div class="row"><div class="spin"></div><b id="bt">${esc(text)}</b></div><div class="bar"><i id="bf" style="width:3%"></i></div><div class="muted" id="bs"></div></div>`;
   document.body.appendChild(el);
-  return { set: (f, t) => { $('#bf', el).style.width = Math.max(3, f * 100) + '%'; $('#bs', el).textContent = t || ''; }, done: () => el.remove() };
+  return { title: t => { $('#bt', el).textContent = t; }, set: (f, t) => { $('#bf', el).style.width = Math.max(3, f * 100) + '%'; $('#bs', el).textContent = t || ''; }, done: () => el.remove() };
 }
-async function openDemoPath(path) {
-  const b = busy('Opening demo');
+const openDemoPath = path => openDemoPaths([path]);
+async function openDemoPaths(list) {                      // one after the other: reading a demo takes a lot of memory
+  const b = busy('Opening demo'), opened = [], failed = [];
   try {
-    const { task } = await api('/api/load', { path });
-    for (;;) {
-      await new Promise(r => setTimeout(r, 450));
-      const t = await api('/api/task/' + task);
-      b.set(t.progress || 0, t.text);
-      if (t.done) { if (t.error) throw new Error(t.error); var res = t.result; break; }
+    for (const [i, path] of list.entries()) {
+      const name = path.split(/[\\/]/).pop();
+      if (list.length > 1) b.title(`Opening demo ${i + 1} of ${list.length}: ${name}`);
+      const show = (f, t) => b.set((i + f) / list.length, t);
+      show(0, '');
+      try {
+        const { task } = await api('/api/load', { path });
+        for (;;) {
+          await new Promise(r => setTimeout(r, 450));
+          const t = await api('/api/task/' + task);
+          show(t.progress || 0, t.text);
+          if (t.done) { if (t.error) throw new Error(t.error); opened.push(t.result.id); break; }
+        }
+      } catch (e) { failed.push(`${name}: ${e.message}`); }  // a broken demo doesn't stop the others
     }
-    const st = await api('/api/state'); S.lib = st.library;
-    await selectDemo(res.id);
+    S.lib = (await api('/api/state')).library;
+    if (opened.length) await selectDemo(opened[0]);
+    if (list.length > 1 && opened.length) toast(`${opened.length} demo${opened.length === 1 ? '' : 's'} opened`);
+    if (failed.length) throw new Error(failed.join('\n'));
   } catch (e) { fail(e); } finally { b.done(); }
 }
 async function selectDemo(id) {
-  S.demo = await api('/api/demo/' + id);
+  const next = await api('/api/demo/' + id);
+  saveProject();                                          // the demo you are leaving, before anything is replaced
+  S.demo = next;
+  loadDemoStyle(id);
   const proj = S.projects[id];
   const me = (S.cfg.my_name || '').toLowerCase();
   S.player = proj?.player && S.demo.players.some(p => p.steamid === proj.player) ? proj.player
@@ -1361,7 +1386,7 @@ function elementsDialog() {
       <div class="cgrid"><div class="crows">
         ${row('style.sky.tint', 'Change sky color', cp('style.sky.color', 'Sky') + cp('style.sky.cloud_color', 'Clouds'))}
         ${row(E + 'killfeed.on', 'Override killfeed colors', `<span class="by-team">${tc(E + 'killfeed')}</span><span class="by-rel">${cp(E + 'killfeed.mine', 'Watched')}${cp(E + 'killfeed.enemy', 'Enemy')}</span>`,
-          `<label class="field kf-mode">Colour by<select data-k="${E}killfeed.mode"><option value="team">Team (T and CT)</option><option value="relative">Watched player vs the enemy</option></select></label>Watched player: the player the clip follows. Their kills show in their colour against the enemy colour, whichever side they are on that round (sides swap at half time). HLAE colours killfeed names by team, so the watched player's teammates share their colour.`)}
+          `<label class="field kf-mode">Colour by<select data-k="${E}killfeed.mode"><option value="team">Team (T and CT)</option><option value="highlight">Watched player's kills only (colored box)</option><option value="solo">Watched player's kills only (hide the others)</option><option value="relative">Watched player's team vs the enemy team</option></select></label><span class="kf-hint"></span>`)}
         ${row(E + 'smoke.on', 'Change smoke color', tc(E + 'smoke'), 'Applies to smokes thrown after the clip starts.')}
         ${row(E + 'trails.on', 'Change grenade trail color', tc(E + 'trails'))}
         ${row(E + 'teamid.on', 'Change team marker color', tc(E + 'teamid'), 'The coloured mark above players.')}
@@ -1384,7 +1409,7 @@ function elementsDialog() {
       <div class="muted" style="font-size:11.5px;margin-top:6px">Plays voice chat if the demo contains it. CS2 only does this when <span class="mono">tv_listen_voice_indices</span> is set before the demo loads, which this option does. Valve matchmaking demos have no voice. FACEIT demos can have it (reports online are mixed, so it depends on the demo), and some recordings only hold one team. It needs <b>Record audio</b> to be on. "My team" and "Enemy" follow each clip's player, so they stay right after the half-time side swap. One CS2 session can only have one setting: with the live HUD every player gets their own session; otherwise, if a video follows players from both teams, everyone is played and the app tells you.</div>`,
     actions: [{ label: 'Confirm', primary: true }],
     onOpen: mm => {
-      const sync = () => { $$('.crow', mm.body).forEach(r => r.classList.toggle('on', !!get(S, r.dataset.en))); $('.crow[data-en$="killfeed.on"]', mm.body).dataset.mode = S.style.elements.killfeed.mode; };
+      const sync = () => { $$('.crow', mm.body).forEach(r => r.classList.toggle('on', !!get(S, r.dataset.en))); const kf = $('.crow[data-en$="killfeed.on"]', mm.body), mode = S.style.elements.killfeed.mode; kf.dataset.mode = mode; $('.kf-hint', kf).textContent = KF_HINTS[mode] || ''; };
       const labels = () => { $('#el-sky', mm.body).textContent = skyName(S.style.sky); $('#el-kf', mm.body).textContent = S.style.elements.killfeed.look_on ? 'Customized' : 'Default'; };
       wire(mm.body, k => { if (/\.(on|tint|color_on|mode)$/.test(k)) sync(); });
       sync(); labels();
@@ -1449,6 +1474,12 @@ function environmentDialog() {
   }
 }
 
+const KF_HINTS = {
+  team: 'Every kill: T names in one color, CT names in the other.',
+  highlight: 'Every kill stays visible with normal name colors. Only kills by the player the clip follows get a box in the Watched color. (This replaces the border and local background under Killfeed appearance.)',
+  solo: 'Only kills by the player the clip follows are shown: his name in the Watched color, the victim in the Enemy color. All other kills are hidden, also his own deaths.',
+  relative: 'Every kill: his whole team in the Watched color, the enemy team in the Enemy color. HLAE has one name color per side, so his teammates share it.',
+};
 function killfeedDialog(after) {
   const E = 'style.elements.killfeed.';
   modal({
@@ -1601,6 +1632,10 @@ function renderSettings() {
     <div class="card col"><h3>Tools</h3>
       <label class="field">ReShade preset (.ini)<div class="pathfield"><input type="text" data-k="cfg.reshade_preset_path"><button class="btn" data-browse="reshade_preset_path" data-kind="file" data-types='[["ReShade preset","*.ini"]]'>Browse</button></div><span class="hint">${S.check.reshade_ini ? 'ReShade found in the CS2 folder.' : 'ReShade.ini not found in the CS2 folder: install ReShade for cs2.exe first.'}</span></label>
       <label class="field">Custom DLL to load (advanced)<div class="pathfield"><input type="text" data-k="cfg.skin_dll_path"><button class="btn" data-browse="skin_dll_path" data-kind="file" data-types='[["DLL","*.dll"]]'>Browse</button></div></label></div>
+    <div class="card col"><h3>Working with several demos</h3>
+      <label class="field">Video settings<select id="demo-settings"><option value="shared">Same for every demo</option><option value="separate">Separate for each demo (new demos start with the defaults)</option></select></label>
+      <div class="muted" id="ds-hint"></div>
+      <button class="btn" id="ds-copy" style="align-self:flex-start">Copy this demo's settings to all demos</button></div>
     <div class="card col"><h3>Appearance</h3>
       <div><div class="muted" style="margin-bottom:6px">Mode</div><div class="seg" id="mode-seg">${[['dark', 'Dark'], ['light', 'Light'], ['system', 'Same as Windows']].map(([v, t]) => `<button data-mode="${v}" class="${S.theme.mode === v ? 'on' : ''}">${t}</button>`).join('')}</div></div>
       <div><div class="muted" style="margin-bottom:6px">Accent color <span style="font-size:11px">(selection, sliders, links)</span></div>
@@ -1618,6 +1653,19 @@ function renderSettings() {
   $$('[data-accent]', m).forEach(b => b.onclick = () => { S.theme.accent = b.dataset.accent; applyTheme(S.theme); persist(); renderSettings(); });
   $('#accent-custom').oninput = e => { S.theme.accent = 'custom'; S.theme.custom = e.target.value; applyTheme(S.theme); persist(); };
   $('#hud-lab').onclick = runHudTest;
+  const ds = $('#demo-settings', m), dsShow = () => {
+    ds.value = S.demoSettings;
+    $('#ds-hint', m).textContent = S.demoSettings === 'separate'
+      ? 'Resolution, effects, colors, skins, overlay and everything else on the Video generator and Cinematic tabs is remembered per demo. Switching demos switches the settings.'
+      : 'Anything you change on the Video generator and Cinematic tabs applies to all demos. Clips and chosen kills are always separate.';
+    $('#ds-copy', m).hidden = S.demoSettings !== 'separate' || !S.demo || S.lib.length < 2;
+  };
+  ds.onchange = () => { S.demoSettings = ds.value; persist(); dsShow(); toast(S.demoSettings === 'separate' ? 'Each demo now has its own settings' : 'All demos now use the settings of the open demo'); };
+  $('#ds-copy', m).onclick = () => {
+    S.lib.forEach(d => { S.projects[d.id] = { ...S.projects[d.id], style: clone(S.style) }; });
+    persist(); toast(`Settings copied to ${S.lib.length} demos`);
+  };
+  dsShow();
 }
 async function runHudTest() {
   if (!S.demo) return toast('Open a demo first (Studio), then run the HUD test.', 'bad');
@@ -1636,7 +1684,7 @@ function renderHelp() {
     <div><b>1. Open a demo.</b> Choose a .dem, .dem.zst or .dem.bz2 file. The app reads every kill and draws a radar from where players walked.</div>
     <div><b>2. Pick kills.</b> On <i>Players</i> choose the player, click the kills you want and press <i>Add to sequence</i>.</div>
     <div><b>3. Shape the video.</b> On <i>Video generator</i> reorder or trim clips, set resolution, FPS and quality, and open <i>Edit sequence settings</i> for HUD, motion blur, color, tint, camera and weapon options.</div>
-    <div><b>3b. Cinematic shots (optional).</b> On <i>Cinematic</i> give a clip a third-person camera shot (hero angle, orbit, crane ...). Not tested in the game yet, so try one short clip first.</div>
+    <div><b>3b. Cinematic shots (optional).</b> On <i>Cinematic</i> give a clip a third-person camera shot (hero angle, orbit, crane ...). Try one short clip first.</div>
     <div><b>4. Render.</b> <i>Add to queue</i>, then <i>Start queue</i>. HLAE starts CS2, records every clip, then FFmpeg builds the video. Do not touch the game window while it records.</div>
     <div class="note">CS2 is started with <b>-insecure</b> while recording. Close it before you queue for matchmaking or FACEIT.</div>
     <div><b>Live HUD.</b> If the live-player HUD does not appear: Settings &gt; <i>Run HUD test</i> records a 4-second clip to check it. If it still fails, open the job card and press <i>Export diagnostics</i>.</div>
@@ -1651,6 +1699,7 @@ async function boot() {
     S.style = deepMerge(clone(st.defaults), st.state.style || {});
     S.theme = st.state.theme?.mode ? st.state.theme : { mode: 'dark', accent: 'Blue' };
     S.projects = st.state.projects || {};
+    S.demoSettings = st.state.demoSettings === 'separate' ? 'separate' : 'shared';
     S.mapPics = st.state.mapPics || {};
     try { S.wm = await (await fetch('/web/assets/weapons/manifest.json')).json(); } catch { S.wm = {}; }
     applyTheme(S.theme);

@@ -30,6 +30,7 @@ jobs:
           python tests/test_cinematic.py
           python tests/test_ffmpeg.py
           python tests/test_talking.py
+          python tests/test_window.py
           python tests/test_cs2_folder.py
       - name: Build and self-test
         run: python tools/build_exe.py

@@ -42,6 +42,7 @@ import radar
 import recorder
 import skins
 import talking
+import taskbar_icon
 
 HERE = paths.DATA_DIR
 mimetypes.add_type("image/webp", ".webp")
@@ -49,7 +50,7 @@ WEB = paths.RES_DIR / "web"
 STATE_FILE = HERE / "studio_state.json"
 QUEUE_FILE = HERE / "queue.json"
 PORT = 8765
-VERSION = "3.13"
+VERSION = "3.15"
 
 LOCK = threading.RLock()
 
@@ -92,6 +93,8 @@ kind, title, types = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
 root = tk.Tk(); root.withdraw(); root.attributes("-topmost", True)
 if kind == "folder":
     p = filedialog.askdirectory(title=title)
+elif kind == "files":                                    # several at once (Ctrl or Shift + click), one per line
+    p = "\n".join(filedialog.askopenfilenames(title=title, filetypes=[tuple(t) for t in types] + [("All files", "*.*")]))
 else:
     p = filedialog.askopenfilename(title=title, filetypes=[tuple(t) for t in types] + [("All files", "*.*")])
 print(p or "")
@@ -99,7 +102,7 @@ print(p or "")
 
 
 def browse_main(argv: list) -> None:
-    """Entry point of the file-dialog helper process:  app --browse <file|folder> <title> <types-json> <result-file>
+    """Entry point of the file-dialog helper process:  app --browse <file|files|folder> <title> <types-json> <result-file>
     The answer goes through a file because a windowed .exe has no console to print to."""
     import contextlib
     kind, title, types, outfile = argv[:4]
@@ -145,9 +148,10 @@ def start_load(path: str) -> str:
                 log=lambda s: t.update(text=s))
             DEMOS[data["id"]] = data
             t["result"] = demo_brief(data)
-        except Exception as e:  # shown in the UI
+        except BaseException as e:                         # noqa: BLE001 - the demo parser "panics" on a damaged file, and that is not an Exception
             traceback.print_exc()
-            t["error"] = str(e) or e.__class__.__name__
+            t["error"] = ("This file is damaged or is not a CS2 demo. Try downloading it again." if "Panic" in type(e).__name__
+                          else str(e) or e.__class__.__name__)
         t["done"] = True
 
     threading.Thread(target=work, daemon=True).start()
@@ -354,7 +358,7 @@ class Queue:
             else:
                 frag(lambda f: "Done" if j["result"] or (Path(j["out_dir"]) / "clips").exists() else f["status"])
                 j.update(status="done", step="Finished", progress=1.0)
-        except Exception as e:
+        except BaseException as e:                        # noqa: BLE001 - also the demo parser's "panic", see start_load
             traceback.print_exc()
             self.log(j, "ERROR: " + (str(e) or e.__class__.__name__))
             j.update(status="error", step=str(e).splitlines()[0][:200] if str(e) else "Error")
@@ -552,7 +556,8 @@ class Handler(BaseHTTPRequestHandler):
             recorder.save_config(cfg)
             return {"config": cfg, "check": recorder.check_setup(cfg)}
         if path == "/api/browse":
-            return {"path": browse(d.get("kind", "file"), d.get("title", "Choose"), d.get("types", []))}
+            picked = browse(d.get("kind", "file"), d.get("title", "Choose"), d.get("types", []))
+            return {"path": picked, "paths": [p.strip() for p in picked.splitlines() if p.strip()]}
         if path == "/api/load":
             return {"task": start_load(d["path"])}
         if path == "/api/demo/remove":
@@ -829,6 +834,7 @@ def main():
     started = time.time()
     if "--no-window" not in sys.argv and "--watch" not in sys.argv:
         open_window(url)
+        taskbar_icon.keep(f"cs-clipper Studio v{VERSION}", WEB / "assets" / "icon.ico")
     try:
         if "--no-window" in sys.argv:
             while True:

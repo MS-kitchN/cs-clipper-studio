@@ -52,7 +52,7 @@ Keep the folder together: the exe needs the files next to it. Your settings and 
 
 ## Use it
 
-1. **Open demo**: a `.dem` or `.dem.zst` file (for example a FACEIT demo).
+1. **Open demo**: one or more `.dem` / `.dem.zst` files (for example FACEIT demos). Hold Ctrl or Shift in the file window to pick several; they are read one after the other. *Settings > Working with several demos* chooses whether all demos share the same video settings or each demo keeps its own.
 2. Pick a player at the top, then tick kills or whole rounds.
 3. **Video generator**: set resolution, FPS and the extras, then **Add to queue**.
 4. **Render queue**, then **Start job**. You will see a short *-insecure* confirmation, then CS2 opens, plays the demo, records and closes by itself.
@@ -68,7 +68,7 @@ Tip: do a short test first with **Settings, Run HUD test**.
 - Custom **skybox** (HLAE `mirv_sky`), **Stretch 4:3** rendering (CS2 draws 4:3, e.g. 1440x1080, and the video is stretched to 16:9), colour correction with a live preview on real map pictures, motion blur, depth of field, film grain, vignette
 - **Sequence editor**: a timeline per round with draggable clip blocks (move, trim by the edges), kill markers that show which kills are inside each clip, exact start/end steppers, reorderable video order, undo/redo (Ctrl+Z / Ctrl+Y) and a confirmation for every change
 - **Crossfades are safe**: with a crossfade on, every clip is recorded a little longer on both sides, so kills near a clip edge are not lost in the blend
-- **In-game elements** (like the reference tools): change the sky and cloud colours, killfeed colours and look, smoke, grenade-trail and team-marker colours, and reduce the flashbang effect. Every row is off until ticked
+- **In-game elements** (like the reference tools): change the sky and cloud colours, killfeed colours and look, smoke, grenade-trail and team-marker colours, and reduce the flashbang effect. The killfeed can also single out the watched player: a colored box around his kills only, or his kills only with the others hidden (HLAE has one name color per side, so one player can't have his own name color). Every row is off until ticked
 - **X-Ray**: CS2's spectator outline through walls, recolourable per team. (CS2 and HLAE offer no solid-fill or skeleton X-ray, so none is faked)
 - **Who is talking (new in 3.9)**: a small list of the players who are talking, like the one in CS2 (speaker icon + name, T/CT colour strip). The demo stores every voice packet with its speaker and tick, so the list is drawn from that and laid over the finished video. It can follow the voice choice: with *Whose voices you hear* set to your team, only your team's names appear.
 - **Whose voices you hear** (Player voices, in the render preset card): everyone, only the watched player's team, only the enemy team, or only the watched player.
@@ -115,6 +115,8 @@ These features are built but I have not been able to check them in a real CS2 + 
 - Depth of field (DOF)
 - Who is talking list (3.9): checked on a real demo with FFmpeg here (names, team filter, position), not yet in a real render on Windows. It only exists for demos that contain voice. Also unconfirmed: that a player's demo slot number is the same number CS2 uses for its voice bitfield (team-only voices depend on it)
 - Cinematic cameras (rebuilt in 3.13): not run in the game since the rebuild. Fixed cameras can end up inside a wall (they are not checked against the map; use *Tweak > Angle* or the distance). After each recording the job log says whether the camera path was really running (*Cinematic camera check*); if the clocks of the game and the path disagree, the app switches on *Sync camera to game clock* for the next recording. *Follow timing* is there in case he slips sideways in the picture when he starts or stops. The per-shot motion blur (`mirv_streams record fps` per clip) and the Kill cam are untested too.
+- The sharp taskbar icon (3.15, `taskbar_icon.py`): written from the Windows documentation, not tried on Windows yet.
+- Killfeed for the watched player only (3.14): written from HLAE's source code (`mirv_deathmsg filter ... attackerIsLocal` and `block`), not seen in the game yet.
 - Recording scripts outside the CS2 folder (3.12): HLAE documents this (`USRLOCALCSGO`, its "moviemaking config parent folder"), but this app's use of it has not been run in the game. If CS2 can't open the script, the app closes it and tries once more with the CS2 cfg folder. If your video suddenly has different graphics settings, turn off *Settings > Keep recording scripts out of the CS2 folder*.
 - New in 3.5 (written from public documentation, not run in the game): the classic AWP / scout scope, the first-person tracers option, the extra recording time after a round-ending kill, and the free input overlay position
 

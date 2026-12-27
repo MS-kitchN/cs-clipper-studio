@@ -57,6 +57,9 @@ class Elements(unittest.TestCase):
         self.assertTrue(any("Player voices" in w for w in job["warnings"]))
 
 
+SID = "76561198000000001"
+
+
 class KillfeedRelative(unittest.TestCase):
     def st(self, mode="relative"):
         return recorder.full_style({"elements": {"killfeed": {"on": True, "mode": mode, "t": "#e8a33d", "ct": "#5d9cec", "mine": "#00ff00", "enemy": "#ff0000"}}})
@@ -64,14 +67,14 @@ class KillfeedRelative(unittest.TestCase):
     def test_team_mode_is_unchanged(self):
         cmds = recorder.element_commands(self.st("team"))
         self.assertTrue(any(c.startswith("mirv_deathmsg colors t ") for c in cmds))
-        self.assertEqual(recorder.killfeed_relative(self.st("team"), 2), [])
+        self.assertEqual(recorder.killfeed_for_clip(self.st("team"), 2, SID), [])
 
     def test_relative_is_sent_per_clip_not_globally(self):
         self.assertFalse([c for c in recorder.element_commands(self.st()) if " colors t " in c or " colors ct " in c])
 
     def test_colours_follow_the_clips_team(self):
-        t = recorder.killfeed_relative(self.st(), 2)
-        ct = recorder.killfeed_relative(self.st(), 3)
+        t = recorder.killfeed_for_clip(self.st(), 2, SID)
+        ct = recorder.killfeed_for_clip(self.st(), 3, SID)
         self.assertEqual(len(t), 2)
         mine_t = [c for c in t if " colors t " in c][0].split()[-4:]
         mine_ct = [c for c in ct if " colors ct " in c][0].split()[-4:]
@@ -80,7 +83,44 @@ class KillfeedRelative(unittest.TestCase):
         self.assertNotEqual(mine_t, enemy_t)
 
     def test_unknown_team_sends_nothing(self):
-        self.assertEqual(recorder.killfeed_relative(self.st(), None), [])
+        self.assertEqual(recorder.killfeed_for_clip(self.st(), None, SID), [])
+
+    def test_highlight_marks_only_his_lines_and_leaves_names_alone(self):
+        c = recorder.killfeed_for_clip(self.st("highlight"), 2, SID)
+        self.assertEqual(c[0], "mirv_deathmsg filter clear")
+        self.assertIn(f"mirv_deathmsg filter add attackerMatch=x{SID} attackerIsLocal=1 lastRule=1", c)
+        self.assertIn(f"mirv_deathmsg filter add attackerMatch=!x{SID} attackerIsLocal=0 lastRule=1", c)
+        self.assertIn("mirv_deathmsg colors border 0 255 0 255", c)
+        self.assertFalse([x for x in c if " colors t " in x or " colors ct " in x or "block" in x])
+
+    def test_solo_hides_the_others_and_colours_by_side(self):
+        c = recorder.killfeed_for_clip(self.st("solo"), 3, SID)
+        self.assertIn(f"mirv_deathmsg filter add attackerMatch=!x{SID} block=1 lastRule=1", c)
+        self.assertIn("mirv_deathmsg colors ct 0 255 0 255", c)
+        self.assertIn("mirv_deathmsg colors t 255 0 0 255", c)
+
+    def test_only_team_mode_colours_names_globally(self):
+        for mode in ("highlight", "solo", "relative"):
+            self.assertFalse([c for c in recorder.element_commands(self.st(mode)) if " colors t " in c or " colors ct " in c], mode)
+
+    def test_an_older_style_without_colours_uses_the_defaults(self):
+        for mode in ("highlight", "solo", "relative"):
+            self.assertGreaterEqual(len(recorder.killfeed_for_clip({"elements": {"killfeed": {"on": True, "mode": mode}}}, 2, SID)), 2, mode)
+
+    def test_unknown_player_sends_nothing(self):
+        for mode in ("highlight", "solo"):
+            self.assertEqual(recorder.killfeed_for_clip(self.st(mode), 2, None), [])
+
+    def test_two_players_in_one_video_each_get_their_own_rules(self):
+        clips = [{"id": str(i), "steamid": str(int(SID) + i), "player": "p", "team": 2, "start_tick": 1000 + 8000 * i, "end_tick": 1400 + 8000 * i, "round": 1 + i} for i in range(2)]
+        cfg = recorder.make_run(recorder.load_config(create=False), {"elements": self.st("highlight")["elements"]})
+        text = recorder.build_cfg({"demo": "x.dem", "map": "de_x", "tickrate": 64}, cfg, clips, Path("/tmp/out"))
+        for c in clips:
+            self.assertEqual(text.count(f"attackerMatch=x{c['steamid']} "), 2)
+        for line in text.splitlines():
+            if "attackerMatch" in line:
+                self.assertLess(line.index("filter clear"), line.index("filter add"))
+                self.assertEqual(line.count('"'), 2)
 
     def test_script_has_the_command_at_each_clip(self):
         sel = {"demo": "x.dem", "map": "de_x", "tickrate": 64}

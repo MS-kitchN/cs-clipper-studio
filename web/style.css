@@ -470,7 +470,8 @@ input.snum:focus { border-color: var(--accent); outline: none; }
 .slider input[type=range], .sliders .s input[type=range] { min-width: 0; }
 
 .crow .cps > span { display: flex; gap: 12px; }
-.crow[data-mode=relative] .by-team, .crow:not([data-mode=relative]) .by-rel { display: none; }
+.crow:not([data-mode=team]) .by-team, .crow[data-mode=team] .by-rel { display: none; }
+.crow[data-mode=highlight] .by-rel .cp:nth-child(2) { display: none; }
 .crow .kf-mode { display: block; margin: 6px 0 4px; font-size: 12px; color: var(--text); max-width: 340px; }
 .crow .kf-mode select { margin-top: 4px; }
 

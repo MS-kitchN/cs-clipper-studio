@@ -30,7 +30,7 @@ def main():
         "--distpath", str(ROOT / "dist"), "--workpath", str(ROOT / "build"), "--specpath", str(ROOT / "build"),
     ]
     if sys.platform == "win32":
-        cmd += ["--windowed", "--icon", str(ROOT / "tools" / "icon.ico")]
+        cmd += ["--windowed", "--icon", str(ROOT / "web" / "assets" / "icon.ico")]
     cmd.append(str(ROOT / "app.py"))
     print(" ".join(cmd))
     subprocess.run(cmd, check=True, cwd=ROOT)

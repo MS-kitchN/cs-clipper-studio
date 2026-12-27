@@ -132,7 +132,7 @@ DEFAULT_STYLE = {
     # in-game elements (HLAE mirv_colors / mirv_deathmsg / mirv_noflash); every group is off until ticked
     "elements": {
         "killfeed": {"on": False, "t": "#e8a33d", "ct": "#5d9cec",
-                     "mode": "team", "mine": "#5ad17a", "enemy": "#e5483b",   # mode "relative": watched player's team vs the enemy team
+                     "mode": "team", "mine": "#5ad17a", "enemy": "#e5483b",   # mode: team | highlight | solo | relative, see killfeed_for_clip()
                      "look_on": False, "border": "#ffd23f", "background": "#000000", "background_alpha": 60,
                      "local_background": "#000000", "local_alpha": 75},
         "smoke": {"on": False, "t": "#e8a33d", "ct": "#5d9cec"},
@@ -192,6 +192,9 @@ def sky_commands(style: dict) -> list[str]:
     return cmds
 
 
+KILLFEED_FILL = 110          # 0-255, how solid the coloured box of the watched player's kills is ("highlight")
+
+
 def _col(hexstr, alpha=255, rgb_only=False):
     c = _rgb(hexstr)
     if not c:
@@ -209,7 +212,7 @@ def element_commands(style: dict) -> list[str]:
     out: list[str] = []
 
     kf = el.get("killfeed") or {}
-    if kf.get("on") and kf.get("mode") != "relative":          # "relative" is sent per clip, see killfeed_relative()
+    if kf.get("on") and kf.get("mode", "team") == "team":          # the other modes are sent per clip, see killfeed_for_clip()
         for side in ("t", "ct"):
             c = _col(kf.get(side))
             if c:
@@ -268,21 +271,40 @@ def xray_commands(style: dict) -> list[str]:
     return out
 
 
-def killfeed_relative(style: dict, team) -> list[str]:
+def killfeed_for_clip(style: dict, team, steamid=None) -> list[str]:
     """
-    Killfeed colours seen from the watched player: his team gets one colour, the enemy team another, so the kills
-    he makes read as "his colour kills the other colour". HLAE colours killfeed names per team (mirv_deathmsg colors t|ct),
-    so this is that command with the two colours swapped to suit the team the watched player is on in this clip
-    (team 2 = T, 3 = CT). Teammates of the watched player share his colour. Unknown team = nothing.
+    Killfeed commands that depend on the watched player, sent again for every clip. HLAE has ONE name colour per side
+    (mirv_deathmsg colors t|ct recolours every line on screen), so a single player can't get his own name colour. Modes:
+      highlight  only his kills get a coloured box: his lines are marked as the "local player's", which have their own
+                 border and background. Names keep the normal team colours.
+      solo       his kills in the two colours, all other kills hidden, so the colours are on his lines only.
+      relative   his whole team in one colour, the enemy team in the other (all kills).
+    team 2 = T, 3 = CT. Unknown team / player = nothing.
     """
-    kf = ((style or {}).get("elements") or {}).get("killfeed") or {}
-    if not kf.get("on") or kf.get("mode") != "relative" or team not in (2, 3):
+    kf = {**DEFAULT_STYLE["elements"]["killfeed"], **(((style or {}).get("elements") or {}).get("killfeed") or {})}
+    mode = kf.get("mode")
+    if not kf.get("on") or mode not in ("highlight", "solo", "relative"):
         return []
     mine, enemy = _col(kf.get("mine")), _col(kf.get("enemy"))
-    if not mine or not enemy:
-        return []
-    t_col, ct_col = (mine, enemy) if team == 2 else (enemy, mine)
-    return [f"mirv_deathmsg colors t {t_col}", f"mirv_deathmsg colors ct {ct_col}"]
+    sid = str(steamid or "")
+    out = []
+    if mode in ("highlight", "solo"):
+        if not sid.isdigit():
+            return []
+        out.append("mirv_deathmsg filter clear")                 # the rules of the clip before
+    if mode == "highlight":
+        if not mine:
+            return []
+        return out + [f"mirv_deathmsg filter add attackerMatch=x{sid} attackerIsLocal=1 lastRule=1",
+                      f"mirv_deathmsg filter add attackerMatch=!x{sid} attackerIsLocal=0 lastRule=1",
+                      f"mirv_deathmsg colors border {mine}",
+                      f"mirv_deathmsg colors backgroundLocal {_col(kf.get('mine'), KILLFEED_FILL)}"]
+    if mode == "solo":
+        out.append(f"mirv_deathmsg filter add attackerMatch=!x{sid} block=1 lastRule=1")
+    if team in (2, 3) and mine and enemy:
+        t_col, ct_col = (mine, enemy) if team == 2 else (enemy, mine)
+        out += [f"mirv_deathmsg colors t {t_col}", f"mirv_deathmsg colors ct {ct_col}"]
+    return out
 
 
 def full_style(style: dict | None) -> dict:
@@ -690,10 +712,13 @@ def build_cfg(sel: dict, cfg: dict, clips: list[dict], out_dir: Path, pass_no: i
                 add(f'mirv_cmd addAtTick {jump + 6} "demoui"')
         for retry in (0, 8, 16):                # repeat in case the game re-targets the camera
             add(f'mirv_cmd addAtTick {setup + retry} "{spec}"')
-        rel = killfeed_relative(style, c.get("team"))
-        if rel:                                 # killfeed colours from this clip's watched player (his team can change at half time)
+        kill_feed = killfeed_for_clip(style, c.get("team"), c.get("steamid"))
+        if kill_feed:                           # killfeed of this clip's watched player (his team can change at half time)
+            rules = [x for x in kill_feed if " filter " in x]            # the rules stay together in one line, so their order is certain
+            looks = [x for x in kill_feed if " filter " not in x]
             for retry in (1, 9):
-                add(f'mirv_cmd addAtTick {setup + retry} "{"; ".join(rel)}"')
+                for part in filter(None, (rules, looks)):               # two short lines instead of one very long one
+                    add(f'mirv_cmd addAtTick {setup + retry} "{"; ".join(part)}"')
         if xray:                                # glow colours refresh when the spectated player changes
             add(f'mirv_cmd addAtTick {setup + 20} "{"; ".join(xray)}"')
         if any(x.get("rec_fps") for x in clips):          # every clip says which frame rate it is recorded at

@@ -21,9 +21,9 @@ You do this once; after that a new version is "commit, then tag".
 
 ## 3. Publish a release people can download
 1. Repository > **Releases** > **Draft a new release**.
-2. **Choose a tag**, type `v3.13`, click **Create new tag: v3.13 on publish**. Title: `cs-clipper Studio 3.13`. Add a few lines of notes.
+2. **Choose a tag**, type `v3.15`, click **Create new tag: v3.15 on publish**. Title: `cs-clipper Studio 3.15`. Add a few lines of notes.
 3. **Publish release.** The build starts by itself and, after 5 to 15 minutes, attaches `cs-clipper-studio.zip` and `SHA256SUMS.txt` to the release.
-4. Next version: change code, commit and push in GitHub Desktop, make a new release with tag `v3.14`.
+4. Next version: change code, commit and push in GitHub Desktop, make a new release with tag `v3.16`.
 
 ## 4. Make it public and presentable
 - Settings > General > bottom: **Change visibility > Public** (do this after step 2 worked).
