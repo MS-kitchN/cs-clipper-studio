@@ -14,6 +14,7 @@ It only listens on your own computer (127.0.0.1); nothing is uploaded anywhere.
 
 import io
 import json
+import re
 import mimetypes
 import os
 import platform
@@ -37,6 +38,7 @@ import paths
 import demo_loader
 import effects
 import input_overlay
+import moments
 import weather
 import radar
 import recorder
@@ -51,7 +53,9 @@ WEB = paths.RES_DIR / "web"
 STATE_FILE = HERE / "studio_state.json"
 QUEUE_FILE = HERE / "queue.json"
 PORT = 8765
-VERSION = "3.16"
+VERSION = "3.20"
+DIAG_DIR = paths.DATA_DIR / "cache" / "job_logs"
+DIAG_FILES = ("cs_clipper_run.cfg", "cinematic_p1.xml", "head_camera_p1.js", "head_camera_p2.js", "selection.json", "settings.json", "console.log", "mirv_pov_console.txt")
 
 LOCK = threading.RLock()
 
@@ -411,6 +415,7 @@ class Queue:
             traceback.print_exc()
             self.log(j, "ERROR: " + (str(e) or e.__class__.__name__))
             j.update(status="error", step=str(e).splitlines()[0][:200] if str(e) else "Error")
+        self.keep_diagnostics(j)
         self.save()
 
     def refinalize(self, jid):
@@ -433,6 +438,21 @@ class Queue:
 
         threading.Thread(target=work, daemon=True).start()
 
+    @staticmethod
+    def keep_diagnostics(j) -> None:
+        """Copies the small text files of a job, so "Export diagnostics" still has them after you delete or move the recording."""
+        try:
+            to = DIAG_DIR / j["id"]
+            for name in DIAG_FILES:
+                src = Path(j["out_dir"]) / name
+                if j["out_dir"] and src.is_file():
+                    to.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(src, to / name)
+            for old in sorted(DIAG_DIR.iterdir(), key=lambda p: p.stat().st_mtime)[:-20]:      # the last 20 jobs are enough
+                shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            pass
+
     def diagnostics(self, jid) -> bytes:
         j = self.find(jid)
         buf = io.BytesIO()
@@ -440,13 +460,17 @@ class Queue:
             z.writestr("job_log.txt", "\n".join(j["log"]))
             info = {"app": VERSION, "python": sys.version, "platform": platform.platform(),
                     "check": recorder.check_setup(recorder.load_config()),
-                    "job": {k: v for k, v in j.items() if k not in ("log", "sel")}}
+                    "job": {k: v for k, v in j.items() if k not in ("log", "sel")},
+                    # the shot and tweaks of every clip; the clips' names, times and kills are in "fragments" above
+                    "cinematic": [c.get("cine") for c in (j.get("sel") or {}).get("clips", [])],
+                    "effects": [c.get("fx") for c in (j.get("sel") or {}).get("clips", [])]}
             z.writestr("info.json", json.dumps(info, indent=2))
             d = Path(j["out_dir"]) if j["out_dir"] else None
-            if d and d.exists():
-                for name in ("cs_clipper_run.cfg", "cinematic_p1.xml", "selection.json", "settings.json", "console.log", "mirv_pov_console.txt"):
-                    if (d / name).exists():
-                        z.write(d / name, name)
+            for name in DIAG_FILES:                       # from the recording folder, or the copy kept when the job ended
+                for place in filter(None, (d, DIAG_DIR / jid)):
+                    if (place / name).is_file():
+                        z.write(place / name, name)
+                        break
         return buf.getvalue()
 
 
@@ -454,6 +478,25 @@ QUEUE = Queue()
 
 
 # ================================================================== HTTP
+
+def changelog() -> list:
+    """CHANGELOG.md as [{version, date, parts: [{title, items}]}], newest first (the "What's new" page)."""
+    out = []
+    try:
+        lines = (paths.RES_DIR / "CHANGELOG.md").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        if m := re.match(r"## (\d+(?:\.\d+)+)(?:\s*\((.+)\))?\s*$", line):
+            out.append({"version": m[1], "date": m[2] or "", "parts": []})
+        elif out and line.startswith("### "):
+            out[-1]["parts"].append({"title": line[4:].strip(), "items": []})
+        elif out and line.startswith("- "):
+            if not out[-1]["parts"]:
+                out[-1]["parts"].append({"title": "", "items": []})
+            out[-1]["parts"][-1]["items"].append(line[2:].strip())
+    return out
+
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "cs-clipper"
@@ -581,11 +624,14 @@ class Handler(BaseHTTPRequestHandler):
             "encoders": {k: v[0] for k, v in recorder.ENCODERS.items()},
             "grade_presets": {k: v[0] for k, v in effects.GRADE_PRESETS.items()},
             "world_tints": {k: v[0] for k, v in effects.WORLD_TINTS.items()},
+            "grade_values": {k: v[1] for k, v in effects.GRADE_PRESETS.items()}, "world_values": {k: v[1] for k, v in effects.WORLD_TINTS.items()},
+            "fx": moments.for_page(),                     # effects at one kill (sequence editor)
+            "grade_neutral": effects.NEUTRAL,             # for the live preview (web/grade.js)
             "sky_presets": recorder.SKY_PRESETS,
             "corners": list(input_overlay.CORNERS),
-            "cinematic_shots": cinematic.shot_list(), "cinematic_where": cinematic.WHERE, "cinematic_camera": cinematic.CAMERA,
+            "cinematic_shots": cinematic.shot_list(), "cinematic_where": cinematic.WHERE, "cinematic_camera": cinematic.CAMERA, "cinematic_on_model": cinematic.ON_MODEL,
             "talking_positions": talking.POSITIONS,
-            "version": VERSION, "platform": sys.platform,
+            "version": VERSION, "platform": sys.platform, "changelog": changelog(),
         }
 
     def api_post(self, path: str, d: dict):
@@ -840,10 +886,14 @@ def selftest() -> int:
             problems.append("safety tests: " + "; ".join(failed))
     except Exception as e:                           # noqa: BLE001
         problems.append(f"safety tests could not run: {e}")
+    if not (paths.RES_DIR / "head_camera.js").is_file():
+        problems.append("head_camera.js is missing in the build (cinematic shots attached to the player's head)")
+    if VERSION not in [c["version"] for c in changelog()]:
+        problems.append(f"CHANGELOG.md has no notes for {VERSION} (or is missing in the build)")
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     port = httpd.server_address[1]
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    for url in ("/", "/web/app.js", "/web/skins.js", "/web/assets/items.json", "/web/assets/weapons/manifest.json", "/web/assets/radars/de_inferno.png",
+    for url in ("/", "/web/app.js", "/web/look.js", "/web/grade.js", "/web/moments.js", "/web/skins.js", "/web/assets/items.json", "/web/assets/weapons/manifest.json", "/web/assets/radars/de_inferno.png",
                 "/web/assets/maps/de_inferno.webp", "/api/state", "/api/maps"):
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{port}{url}", timeout=10) as r:

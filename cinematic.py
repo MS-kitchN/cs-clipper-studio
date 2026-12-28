@@ -13,6 +13,9 @@ How it works (three small steps, each easy to change)
                     Every shot works with every mount; keyframes() puts the two together.
   3. campath_xml()  writes the keyframes as an HLAE camera-path file; recorder.py loads it with mirv_campath and
                     switches the camera path on/off at the right ticks.
+  4. rig()          for the two cameras that hang on the player's model ("head" and "float"). The demo doesn't store how his
+                    head moves, so head_camera.js does this inside the game (HLAE runs it before every frame). rig() writes the
+                    table it plays. The camera path of step 3 is still made and films if the script can't find the player's head.
 
 Units: Source units for positions, degrees for angles, seconds of the demo's game clock for time.
 Camera path files: <campath><points><p t x y z fov rx ry rz/></points></campath>
@@ -40,11 +43,21 @@ WHERE = {
 
 # How the camera is mounted. "turn" was the only way before 3.13 and looks like spectating.
 CAMERA = {
+    "head": "Bolted to his head",
+    "float": "Floats with him",
     "follow": "Follow, no turning",
     "path": "Straight track",
     "world": "Fixed, pans to him",
     "still": "Fixed, no movement",
     "turn": "Turns with him",
+}
+# The two cameras played by head_camera.js:
+#   turn   0..1  how much the camera turns when he aims somewhere else
+#   motion 0..   how strongly it copies what his head does on top of that: lean, recoil, peek (1 = exactly)
+#   bob    0..1  0 = pinned to his head, 1 = pinned to his body, so his head moves around in the picture
+ON_MODEL = {
+    "head": {"turn": 1.0, "motion": 1.0, "bob": 0.0},
+    "float": {"turn": 0.12, "motion": 0.3, "bob": 1.0},
 }
 
 
@@ -202,19 +215,19 @@ def shot_killcam(p, u, k, y0, q=None):
     return cam, (p["x"], p["y"], p["z"] + HEAD), lerp(82, 70, u)
 
 
-# Shots made for a camera that does not turn with the player. They may also return a constant tilt (roll in degrees, negative =
-# the world leans to the right) and a sway (roll that follows his strafing; the "Sway strength" tweak scales it).
+# The next shots may also return a constant tilt (roll in degrees, negative = the world leans to the right) and a sway (roll that
+# follows his strafing; the "Sway strength" tweak scales it).
 # p["duck"] = 0 standing .. 1 crouched, p["lean"] = -1 .. 1, how fast he moves sideways across the picture.
 def shot_front_sway(p, u, k, y0, q=None):
-    """Low in front of him, looking up, slanted horizon that rocks a little when he strafes."""
+    """In front of him and below his face, looking up, slanted horizon that rocks when he strafes."""
     d = 18 * p.get("duck", 0.0)
-    return at(p, p["yaw"], forward=72 * k, up=38 - d), at(p, p["yaw"], up=53 - d), 78, -12.0, 8.0 * p.get("lean", 0.0)
+    return at(p, p["yaw"], forward=64 * k, up=44 - d), at(p, p["yaw"], up=53 - d), 90, -18.0, 8.0 * p.get("lean", 0.0)
 
 
 def shot_head_follow(p, u, k, y0, q=None):
-    """Tight head-and-shoulders shot, a little to the side. His head stays in one spot of the picture, also when he crouches."""
+    """Tight head-and-shoulders shot, a little to the side. He is left of the middle, the world he runs through on the right."""
     head = EYE - 18 * p.get("duck", 0.0)
-    return at(p, p["yaw"] - 20, forward=52 * k, up=head - 6), at(p, p["yaw"], right=-7, up=head - 7), 72, -5.0, 0.0
+    return at(p, p["yaw"] - 20, forward=52 * k, up=head - 6), at(p, p["yaw"], right=-12, up=head - 8), 90, -3.0, 0.0
 
 
 def shot_front_cut(p, u, k, y0, q=None):
@@ -242,6 +255,8 @@ def shot_track(p, u, k, y0, q=None):
     return at(p, p["yaw"], forward=30 * k, right=-150 * k, up=50), at(p, p["yaw"], up=HEAD - 8), 72
 
 
+# "frontsway" on the "head" camera: straight in front of his face. The tilt is not added here, it is the lean of his own head.
+FACE = ((64.0, 0.0, 0.0), (0.0, 0.0, 0.0), 90)
 SWAYS = ("frontsway", "frontcut")      # shots with a sway: the page shows the "Sway strength" slider
 CUTS = {"frontcut": 0.5}      # shots that jump (not glide) to a new camera position at this point of the shot
 TURNERS = ("chase", "shoulder")        # shots that only make sense when the camera turns with his view
@@ -249,8 +264,8 @@ TURNERS = ("chase", "shoulder")        # shots that only make sense when the cam
 
 # id -> (name, short description, function, default seconds, default place in the clip, needs the victim)
 SHOTS = {
-    "frontsway": ("Low front, tilted", "Stays low in front of him with a slanted horizon. He turns, the camera doesn't.", shot_front_sway, 3.0, "last_kill", False),
-    "headfollow": ("Head follow", "Close on his head from one fixed direction. His head stays put, the world moves.", shot_head_follow, 3.0, "last_kill", False),
+    "frontsway": ("Low front, tilted", "Hangs on his head and films his face. When he peeks, leans, crouches or shoots, the whole world moves.", shot_front_sway, 3.0, "last_kill", False),
+    "headfollow": ("Head follow", "Close beside his face. Travels with his body, hardly turns, and his head moves around in the picture.", shot_head_follow, 3.0, "last_kill", False),
     "frontcut": ("Low front, cut to head", "The two shots above back to back with a hard cut.", shot_front_cut, 5.0, "last_kill", False),
     "tripod":   ("Tripod", "Stands on the map ahead of him and pans as he moves.", shot_tripod, 3.0, "start", False),
     "floorcam": ("Floor cam", "Lies on the floor while he runs past.", shot_floorcam, 3.0, "start", False),
@@ -280,12 +295,17 @@ SHOTS = {
 def default_camera(shot: str) -> str:
     if shot in TURNERS:
         return "turn"
+    if shot in ("frontsway", "frontcut"):
+        return "head"
+    if shot == "headfollow":
+        return "float"
     return "path" if shot == "track" else "world" if shot in ("tripod", "floorcam", "slider", "killcam") else "follow"
 
 
 def shot_list() -> list[dict]:
     """For the UI."""
-    return [{"id": k, "name": v[0], "blurb": v[1], "seconds": v[3], "where": v[4], "victim": v[5], "sway": k in SWAYS, "camera": default_camera(k)} for k, v in SHOTS.items()]
+    return [{"id": k, "name": v[0], "blurb": v[1], "seconds": v[3], "where": v[4], "victim": v[5], "sway": k in SWAYS, "camera": default_camera(k),
+             "camera_name": "Head, then floating" if k == "frontcut" else CAMERA[default_camera(k)]} for k, v in SHOTS.items()]
 
 
 # ---------------------------------------------------------------- windows and tracks
@@ -295,6 +315,11 @@ def window(clip: dict, where: str, seconds: float, tickrate: int = 64) -> tuple[
     n = max(1, int(round(seconds * tickrate)))
     if where == "end":
         a, b = e - n, e
+    elif where.startswith("kill:") and where[5:].isdigit():          # one certain kill, chosen in the sequence editor
+        a = int(where[5:]) - int(0.3 * n)
+        b = a + n
+        if a >= e or b <= s:                                          # that kill is no longer in the clip
+            a, b = s, s + n
     elif where in ("last_kill", "first_kill"):
         last = int(clip.get("last_tick") or max(s, e - 2 * tickrate)) if where == "last_kill" else int(clip.get("first_tick") or s + 2 * tickrate)
         a = last - int(0.3 * n)
@@ -380,6 +405,7 @@ def main_yaw(shot: str, samples: list[dict], focus: int | None) -> float:
 OPTION_LIMITS = {"fov": (-40, 40), "height": (-60, 200), "tilt": (-30, 30), "angle": (-180, 180), "loose": (0, 100)}
 LOOSE_SECONDS = 0.35      # looseness 100 = the camera smooths his movement over about this long
 HEIGHT_SECONDS = 0.04     # a crouch-jump flips "standing" to "crouched" in one tick; the camera takes it a little slower
+HEAD_SECONDS = 0.06       # "head", when the camera path has to do it: his aim, with the smallest jitters taken out
 TURN_SECONDS = 0.25       # "turn": the camera swings this softly instead of copying every flick
 NEAR = 70.0               # a camera standing on the map keeps at least this far from him
 FAR = 1100.0              # ... and beyond this he is tiny (a warning is shown)
@@ -390,7 +416,7 @@ MAX_SWAY = 45.0               # degrees, so a strong sway never turns the pictur
 def clean_options(cine: dict | None) -> dict:
     """The per-clip tweaks: mirror (flip left/right), fov (lens +/- degrees), height (camera up/down, units),
     tilt (roll in degrees), smooth (ease in and out), sway (percent), angle (walk the camera around him, degrees),
-    loose (0 = glued to him, 100 = floats)."""
+    loose (0 = glued to him, 100 = floats), turn (percent, only for ON_MODEL cameras; None = as designed)."""
     c = cine or {}
     out = {"mirror": bool(c.get("mirror")), "smooth": c.get("smooth", True) is not False}
     for k, (lo, hi) in OPTION_LIMITS.items():
@@ -402,6 +428,10 @@ def clean_options(cine: dict | None) -> dict:
         out["sway"] = min(SWAY_LIMITS[1], max(SWAY_LIMITS[0], float(c["sway"])))
     except (KeyError, TypeError, ValueError):
         out["sway"] = 100.0
+    try:
+        out["turn"] = min(100.0, max(0.0, float(c["turn"])))
+    except (KeyError, TypeError, ValueError):
+        out["turn"] = None
     return out
 
 
@@ -462,8 +492,8 @@ def keyframes(shot: str, samples: list[dict], distance: float = 1.0, options: di
     times = [s["t"] for s in samples]
     loose = o["loose"] / 100 * LOOSE_SECONDS
 
-    if camera == "turn":
-        yaws = [y + o["angle"] for y in soften([s["yaw"] for s in samples], times, TURN_SECONDS)]
+    if camera in ("turn", "head"):
+        yaws = [y + o["angle"] for y in soften([s["yaw"] for s in samples], times, HEAD_SECONDS if camera == "head" else TURN_SECONDS)]
     else:
         yaws = [main_yaw(shot, samples, focus) + o["angle"]] * len(samples)
 
@@ -478,7 +508,7 @@ def keyframes(shot: str, samples: list[dict], distance: float = 1.0, options: di
         s["duck"] = d
     pan = max(loose, 0.05) if camera in ("world", "path") else loose
     soft = list(zip(*(soften([s[a] for s in samples], times, max(pan, HEIGHT_SECONDS) if a == "z" else pan) for a in "xyz")))
-    if camera in ("follow", "turn"):
+    if camera in ("follow", "turn", "head", "float"):
         keys = _keys(shot, samples, yaws, soft, soft, camera, distance, o, victim)
     else:
         n, first, last = len(samples), soft[0], soft[-1]
@@ -505,6 +535,51 @@ def keyframes(shot: str, samples: list[dict], distance: float = 1.0, options: di
             if shot in ("pov_out", "killcam"):          # these have to start where they start
                 break
     return [dict(keys[0], t=keys[0]["t"] - GUARD_SECONDS)] + keys + [dict(keys[-1], t=keys[-1]["t"] + GUARD_SECONDS)]
+
+
+RIG_ROWS = 48             # rows of the table per shot; head_camera.js joins them with straight lines
+
+
+def on_model(shot: str, camera: str | None) -> bool:
+    """Is this shot played by head_camera.js? (Not the kill cam: that one stands behind the victim.)"""
+    return (camera if camera in CAMERA else default_camera(shot)) in ON_MODEL and not SHOTS[shot][5]
+
+
+def rig(shot: str, distance: float, options: dict | None, camera: str | None) -> list[list[float]]:
+    """The shot as a table for head_camera.js. Row = [progress 0..1, camera x y z, pitch, yaw, roll, fov, turn, motion, bob, lean].
+    x = in front of him, y = to his LEFT, z = up, measured from his head. lean = tilt that is only added when his real lean is unknown."""
+    o, fn, cut = clean_options(options), SHOTS[shot][2], CUTS.get(shot)
+    him = {"x": 0.0, "y": 0.0, "z": -EYE, "yaw": 0.0, "duck": 0.0, "lean": 0.0}
+    times = [i / RIG_ROWS for i in range(RIG_ROWS + 1)]
+    steps = [(t, t) for t in times]                         # (where the row sits, which moment of the shot it shows)
+    if cut:                                                 # a hard cut: two rows at the same moment, the old view and the new one
+        steps = [x for x in steps if x[0] != cut] + [(cut, cut - 1e-6), (cut, cut)]
+        steps.sort()
+    rows, last_yaw = [], None
+    for at_u, raw in steps:
+        u = ease(raw) if o["smooth"] and not cut else raw
+        mount = camera if camera in ON_MODEL else "float" if cut and raw >= cut else default_camera(shot)
+        how, face, lean = ON_MODEL[mount], mount == "head" and (shot == "frontsway" or (cut and raw < cut)), 0.0
+        if face:
+            cam, tgt, fov, tilt = tuple(v * distance for v in FACE[0]), FACE[1], FACE[2], 0.0
+            lean = shot_front_sway(him, u, 1.0, 0.0)[3]
+        else:
+            res = fn(him, u, distance, 0.0, None)
+            cam, tgt, fov, tilt = res[0], res[1], res[2], res[3] if len(res) > 3 else 0.0
+        if o["mirror"]:
+            cam, tgt = _mirror(cam, tgt, him)
+            tilt, lean = -tilt, -lean
+        fx, fy = unit(o["angle"])
+        cam, tgt = ((p[0] * fx - p[1] * fy, p[0] * fy + p[1] * fx, p[2]) for p in (cam, tgt))
+        cam = (cam[0], cam[1], cam[2] + o["height"])
+        pitch, yaw = look_at(cam, tgt)
+        if last_yaw is not None:
+            yaw = last_yaw + (yaw - last_yaw + 180) % 360 - 180
+        last_yaw = yaw
+        turn = how["turn"] if o["turn"] is None else o["turn"] / 100
+        rows.append([round(v, 5) for v in (at_u, *cam, pitch, yaw, o["tilt"] + tilt, min(150.0, max(20.0, fov + o["fov"])),
+                                           turn, how["motion"] * o["sway"] / 100, how["bob"], lean)])
+    return rows
 
 
 def campath_xml(keys: list[dict]) -> str:
@@ -537,6 +612,7 @@ def prepare(demo: str, clips: list[dict], style: dict | None, tickrate: int = 64
     todo, warns = [], []
     for c in clips:
         cine = c.get("cine")
+        c.pop("cine_rig", None)
         if not cine or cine.get("shot") not in SHOTS:
             c.pop("cine_window", None)
             continue
@@ -578,20 +654,28 @@ def prepare(demo: str, clips: list[dict], style: dict | None, tickrate: int = 64
         cine = c["cine"]
         camera = cine.get("camera") or (None if shot == "killcam" else opts["camera"])
         kill = c.get("first_tick") if cine.get("where") == "first_kill" else c.get("last_tick") or c.get("first_tick")
+        if str(cine.get("where")).startswith("kill:"):
+            kill = str(cine["where"])[5:]
         keys = keyframes(shot, samples, opts["distance"], cine, victim, camera, int(kill) if kill else None)
         if max(k["dist"] for k in keys) > FAR:
             warns.append(f"Cinematic shot for {who}: he runs far away from the fixed camera. Make the shot shorter or use the camera \"{CAMERA['follow']}\".")
         for k in keys:
             k["t"] += opts["timing"]
         c["cine_window"] = (samples[0]["tick"], samples[-1]["tick"])
+        if on_model(shot, camera):                          # played by head_camera.js; the camera path is the safety net
+            _unwrap_yaw(samples)
+            c["cine_rig"] = {"steamid": str(c["steamid"]), "name": c.get("player") or "", "yaw": round(main_yaw(shot, samples, int(kill) if kill else None), 3),
+                             "seconds": round(max(0.1, samples[-1]["t"] - samples[0]["t"]), 4),
+                             "loose": round(clean_options(cine)["loose"] / 100 * LOOSE_SECONDS, 4),
+                             "rows": rig(shot, opts["distance"], cine, camera)}
         made.append((c, keys))
     # All shots share one camera path, in the order of the game clock, so two shots can't be on at the same moment.
     made.sort(key=lambda m: m[1][1]["t"])
     path, prev = [], None
     for c, keys in made:
         if prev and keys[1]["t"] <= prev[-2]["t"]:
-            c.pop("cine_window", None)
-            c.pop("cine_keys", None)
+            for k in ("cine_window", "cine_keys", "cine_rig"):
+                c.pop(k, None)
             warns.append(f"Cinematic shot skipped for {c.get('player', '?')} round {c.get('round', '?')}: it happens at the same moment as another shot. "
                          "Record it as a separate video.")
             continue

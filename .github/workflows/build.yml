@@ -41,6 +41,9 @@ jobs:
           python tests/test_talking.py
           python tests/test_window.py
           python tests/test_updater.py
+          python tests/test_look.py
+          python tests/test_grade.py
+          python tests/test_moments.py
           python tests/test_cs2_folder.py
       - name: Build and self-test
         run: python tools/build_exe.py

@@ -257,22 +257,25 @@ def needs_post(style: dict) -> bool:
 def build_filter_graph(style: dict, width: int, height: int, fps: int,
                        mask_index: int | None = None, overlay_index: int | None = None,
                        overlay_xy: str = "0:0", with_blur: bool = True, weather_index: int | None = None,
-                       talk_index: int | None = None, talk_xy: str = "x=0:y=0"):
+                       talk_index: int | None = None, talk_xy: str = "x=0:y=0", blur_fps: int | None = None,
+                       head: list[str] | None = None, src: str = "[0:v]", looks: list[str] | None = None):
     """
     Returns (filter_complex, "[vout]") for input 0 = the recording. Returns (None, None) when
     nothing needs filtering. Extra inputs: mask_index (DOF mask image), overlay_index (input overlay).
+    From moments.py: head + src = filter parts that come first and the name of their result, looks = color filters for a part of the clip.
+    fps is higher than the video's (blur_fps) when a part of the clip is slowed down afterwards.
     """
     chain: list[str] = []
     if stretch_on(style):                  # 4:3 recording -> output size (non-uniform scale = the stretched look)
         chain.append(f"scale={width}:{height}:flags=lanczos,setsar=1")
-    n = blur_factor(style, fps) if with_blur else 1
+    n = blur_factor(style, blur_fps or fps) if with_blur else 1
     if n > 1:
         chain += [f"tmix=frames={n}", f"fps={fps}"]
-    chain += grade_filters(style)
+    chain += grade_filters(style) + (looks or [])
     on, strength, _focus = dof_params(style)
 
-    parts: list[str] = []
-    cur = "[0:v]"
+    parts: list[str] = list(head or [])
+    cur = src
     if chain:
         parts.append(f"{cur}{','.join(chain)}[g]")
         cur = "[g]"

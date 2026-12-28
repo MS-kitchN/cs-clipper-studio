@@ -21,7 +21,8 @@ def main():
     sep = os.pathsep
     cmd = [
         sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--name", NAME,
-        "--add-data", f"{ROOT / 'web'}{sep}web", "--add-data", f"{ROOT / 'tests'}{sep}tests",
+        "--add-data", f"{ROOT / 'web'}{sep}web", "--add-data", f"{ROOT / 'tests'}{sep}tests", "--add-data", f"{ROOT / 'CHANGELOG.md'}{sep}.",
+        "--add-data", f"{ROOT / 'head_camera.js'}{sep}.",
         "--collect-all", "demoparser2", "--collect-all", "polars", "--collect-all", "pyarrow", "--collect-all", "cv2",
         "--copy-metadata", "demoparser2", "--copy-metadata", "polars", "--copy-metadata", "pyarrow",
         "--hidden-import", "tkinter", "--hidden-import", "tkinter.filedialog",
@@ -37,7 +38,7 @@ def main():
 
     out = ROOT / "dist" / NAME
     exe = out / (NAME + (".exe" if sys.platform == "win32" else ""))
-    for extra in ("README.md", "LICENSE"):
+    for extra in ("README.md", "LICENSE", "CHANGELOG.md"):
         if (ROOT / extra).exists():
             shutil.copy(ROOT / extra, out / extra)
     print("Self-test ...")

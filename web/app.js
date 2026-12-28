@@ -40,7 +40,7 @@ const ICONS = {
   logo: '<path d="M5 5l14 7-14 7z"/>',
   film: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/>',
   queue: '<path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/>',
-  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/>',
+  gear: '<path d="M10.10 5.16L10.37 2.24L13.63 2.24L13.90 5.16L15.50 5.82L17.75 3.94L20.06 6.25L18.18 8.50L18.84 10.10L21.76 10.37L21.76 13.63L18.84 13.90L18.18 15.50L20.06 17.75L17.75 20.06L15.50 18.18L13.90 18.84L13.63 21.76L10.37 21.76L10.10 18.84L8.50 18.18L6.25 20.06L3.94 17.75L5.82 15.50L5.16 13.90L2.24 13.63L2.24 10.37L5.16 10.10L5.82 8.50L3.94 6.25L6.25 3.94L8.50 5.82z"/><circle cx="12" cy="12" r="3.1"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.4v.01"/>',
   plus: '<path d="M12 5v14M5 12h14"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>', check: '<path d="M5 12.5l4.5 4.5L19 7"/>',
   trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/>',
@@ -59,6 +59,8 @@ const ICONS = {
   shield: '<path d="M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/>',
   image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M21 16l-5-5-8 8"/>',
   mouse: '<rect x="7" y="3" width="10" height="18" rx="5"/><path d="M12 3v7M7 10h10"/>',
+  clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/>', search: '<circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5M8 10.5h5M10.5 8v5"/>',
+  hide: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><path d="M4 4l16 16"/>', code: '<path d="M5 6l5 6-5 6M12 18h7"/>',
   cam: '<rect x="3" y="7" width="13" height="10" rx="2"/><path d="M16 11l5-3v8l-5-3z"/>',
   // kill flags
   headshot: '<circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>',
@@ -104,7 +106,7 @@ const S = {
   cfg: null, check: null, meta: null, lib: [], demo: null, player: null, sel: new Set(), clips: [], style: null, theme: null,
   screen: 'studio', tab: 'players', jobs: [], running: false, projects: {}, clipSel: null, hover: null,
   open: {}, // queue: which job logs are expanded
-  update: null, demoSettings: 'shared',                                // 'shared': one look for every demo, 'separate': each demo keeps its own
+  layout: null, helpTab: 'guide', setTab: 'general', update: null, demoSettings: 'shared',                                // 'shared': one look for every demo, 'separate': each demo keeps its own
   wm: null, mapPics: {}, floor: 'both', radarImgs: {}, side: {}, safetyAck: false,
 };
 let persistTimer, cfgTimer;
@@ -120,7 +122,7 @@ function persist() {
   clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
     saveProject();
-    api('/api/state', { demoSettings: S.demoSettings, style: S.style, theme: S.theme, projects: S.projects, mapPics: S.mapPics, lastDemo: S.demo?.id || null }).catch(() => {});
+    api('/api/state', { demoSettings: S.demoSettings, style: S.style, theme: S.theme, layout: S.layout, projects: S.projects, mapPics: S.mapPics, lastDemo: S.demo?.id || null }).catch(() => {});
   }, 500);
 }
 const cfgDirty = {};                                     // only what you changed is sent, so the page never undoes a setting the app changed itself
@@ -133,42 +135,20 @@ function persistCfg(key) {
   }, 600);
 }
 
-// ============================================================ theme
-const ACCENTS = [  // name, color on dark, color on light
-  ['Blue', '#5b9dff', '#2f6fe4'], ['Green', '#3ecf8e', '#12915d'], ['Orange', '#f0a24a', '#c46a00'],
-  ['Pink', '#f06a9b', '#d03a78'], ['Purple', '#a08bff', '#6b4fe0'], ['Grey', '#aeb2bb', '#5b606b'],
-];
-function luminance(hex) { const n = parseInt(hex.slice(1), 16); return (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255; }
-const resolvedMode = t => (t.mode === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : t.mode);
-function applyTheme(t) {
-  const mode = resolvedMode(t), root = document.documentElement;
-  root.dataset.theme = mode;
-  const a = ACCENTS.find(x => x[0] === t.accent);
-  const col = a ? (mode === 'light' ? a[2] : a[1]) : (t.custom || '#5b9dff');
-  root.style.setProperty('--accent', col);
-  root.style.setProperty('--accent-ink', luminance(col) > 0.6 ? '#101114' : '#ffffff');
-}
-matchMedia('(prefers-color-scheme: light)').addEventListener?.('change', () => S.theme?.mode === 'system' && applyTheme(S.theme));
-function setMode(mode) { S.theme.mode = mode; applyTheme(S.theme); persist(); renderRail(); if (S.screen === 'settings') renderSettings(); else if (S.demo) drawRadar(); }
-
 // ============================================================ shell
 function renderRail() {
   const n = S.jobs.filter(j => ['ready', 'waiting', 'running', 'validating'].includes(j.status)).length;
-  const b = (id, icon, tip, badge) => `<button class="${S.screen === id ? 'on' : ''}" data-go="${id}" title="${tip}">${I(icon)}${badge ? `<span class="badge">${badge}</span>` : ''}</button>`;
-  const dark = resolvedMode(S.theme || { mode: 'dark' }) === 'dark';
-  $('#rail').innerHTML = `<button class="logo" id="logo-btn" title="cs-clipper Studio v${esc(S.meta?.version || '')} \u00b7 About"><img src="/web/assets/logo.svg" alt="cs-clipper Studio"></button>${b('studio', 'film', 'Studio')}${b('queue', 'queue', 'Render queue', n)}${b('settings', 'gear', 'Settings')}<div class="spacer"></div>
-    <button id="mode-toggle" title="${dark ? 'Switch to light mode' : 'Switch to dark mode'}">${I(dark ? 'sun' : 'moon')}</button>${b('help', 'info', 'Help')}`;
+  const b = (id, icon, name, badge) => `<button class="${S.screen === id ? 'on' : ''}" data-go="${id}" title="${name}">${I(icon)}<span class="lbl">${name}</span>${badge ? `<span class="badge">${badge}</span>` : ''}</button>`;
+  $('#rail').innerHTML = `<button class="logo ${S.screen === 'help' ? 'on' : ''}" data-go="help" title="Help, what's new and about"><img src="/web/assets/logo.svg" alt=""><span class="lbl">Help and about</span></button>${b('studio', 'film', 'Studio')}${b('queue', 'queue', 'Render queue', n)}${b('settings', 'gear', 'Settings')}`;
   $$('#rail [data-go]').forEach(el => el.onclick = () => go(el.dataset.go));
-  $('#logo-btn').onclick = aboutDialog;
-  $('#mode-toggle').onclick = () => setMode(dark ? 'light' : 'dark');
 }
 function renderStatus() {
   const lastSafe = [...S.jobs].reverse().find(j => j.safety?.insecure);
   const verified = lastSafe?.safety.insecure === 'verified';
-  $('#statusbar').innerHTML = `<button class="brandchip" id="about-btn" title="About cs-clipper Studio"><img src="/web/assets/logo.svg" alt=""> cs-clipper Studio <b>v${esc(S.meta?.version || '')}</b></button>${updateReady() ? `<button class="updchip" id="upd-btn">Update to v${esc(S.update.latest)}</button>` : ''}<button class="safe" id="safe-btn" title="Click for details">${I('shield')} CS2 is always launched with -insecure (VAC off)${verified ? ' \u00b7 verified on the last run' : ''}</button>
+  $('#statusbar').innerHTML = `<button class="brandchip" id="about-btn" title="What's new in this version">cs-clipper Studio <b>v${esc(S.meta?.version || '')}</b></button>${updateReady() ? `<button class="updchip" id="upd-btn">Update to v${esc(S.update.latest)}</button>` : ''}<button class="safe" id="safe-btn" title="Click for details">${I('shield')} CS2 is always launched with -insecure (VAC off)${verified ? ' \u00b7 verified on the last run' : ''}</button>
     <span>HLAE ${S.check?.hlae_version || 'not found'}</span><span class="right muted">Runs on this computer</span>`;
   $('#safe-btn').onclick = safetyDialog;
-  $('#about-btn').onclick = aboutDialog;
+  $('#about-btn').onclick = () => { S.helpTab = 'new'; go('help'); };
   if ($('#upd-btn')) $('#upd-btn').onclick = updateDialog;
 }
 // ------------------------------------------------------------ updates (updater.py does the work)
@@ -214,14 +194,13 @@ async function installUpdate() {
   } catch (e) { fail(e); } finally { b.done(); }
 }
 
-function aboutDialog() {
-  modal({
-    title: 'About', actions: [{ label: 'Close', primary: true }],
-    body: `<div class="about"><img src="/web/assets/logo.svg" alt=""><div><div class="wordmark">cs-clipper <span>Studio</span></div><div class="muted">Version ${esc(S.meta.version)}</div></div></div>
-      <p style="margin:14px 0 6px">Turns CS2 demos into first-person highlight videos, with HLAE and FFmpeg. Everything runs on this computer.</p>
-      <p class="muted" style="margin:0 0 6px">CS2 is always started with <b>-insecure</b> and the app is only for watching demos. Not affiliated with or endorsed by Valve. Weapon icons, map pictures and radars are Valve artwork (see the README).</p>
-      <p class="muted" style="margin:0">The version number is also in the window title, the status bar and in exported diagnostics.</p>`,
-  });
+// ------------------------------------------------------------ change notes (CHANGELOG.md)
+const vnum = v => String(v || '0').split('.').map(Number);
+const vcmp = (a, b) => { const x = vnum(a), y = vnum(b); for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
+const notesHtml = list => list.map(v => `<section class="notes"><h3>Version ${esc(v.version)}${v.date ? ` <small class="muted">${esc(v.date)}</small>` : ''}</h3>${v.parts.map(p => `${p.title ? `<h4>${esc(p.title)}</h4>` : ''}<ul>${p.items.map(t => `<li>${esc(t)}</li>`).join('')}</ul>`).join('')}</section>`).join('');
+function whatsNew(before) {                               // once, on the first start after an update
+  const v = S.meta.version, list = (S.meta.changelog || []).filter(c => vcmp(c.version, v) <= 0 && (before ? vcmp(c.version, before) > 0 : c.version === v));
+  if (list.length) modal({ title: `Updated to version ${v}`, body: notesHtml(list), actions: [{ label: 'Got it', primary: true }] });
 }
 function safetyDialog() {
   const lastSafe = [...S.jobs].reverse().find(j => j.safety?.insecure);
@@ -259,12 +238,14 @@ function confirmSafety() {
 }
 function go(screen) { S.screen = screen; S.queueSig = null; render(); if (screen === 'queue') pollQueue(); }
 function render() {
+  if (S.screen !== 'studio') $('#main').classList.remove('framed');
   renderRail(); renderStatus();
   $('#app').classList.toggle('no-lib', S.screen !== 'studio');
   if (S.screen === 'studio') { renderLibrary(); renderStudio(); }
   else if (S.screen === 'queue') renderQueue();
   else if (S.screen === 'settings') renderSettings();
   else renderHelp();
+  $('#app').dataset.screen = S.screen;
 }
 
 // ============================================================ demos
@@ -378,7 +359,10 @@ async function selectDemo(id) {
 
 // ============================================================ studio
 function renderStudio() {
-  const m = $('#main');
+  if (S.tab === 'cine' && S.layout.cine !== 'tab') S.tab = 'gen';   // the classic tab is switched off: shots are in the sequence editor
+  const m = $('#main'), keep = m.dataset.tab === S.tab ? $('#tabbody')?.scrollTop : 0;
+  m.classList.toggle('framed', !!S.demo);                 // tabs stay on top, only the part below them scrolls
+  m.dataset.tab = S.demo ? S.tab : '';
   if (!S.demo) {
     m.innerHTML = `<div class="empty"><div class="big">${I('film')}</div><h2>Turn a CS2 demo into a highlight video</h2>
       <p class="muted" style="margin:0">Open a demo, pick the kills you want, choose a look, and render it from the player's point of view.</p>
@@ -389,9 +373,10 @@ function renderStudio() {
     $('#e-path').onkeydown = e => { if (e.key === 'Enter' && e.target.value.trim()) openDemoPath(e.target.value.trim().replace(/^"|"$/g, '')); };
     return;
   }
-  m.innerHTML = `<div class="tabs"><button data-tab="players" class="${S.tab === 'players' ? 'on' : ''}">Players</button><button data-tab="gen" class="${S.tab === 'gen' ? 'on' : ''}">Video generator${S.clips.length ? ` <span class="pill">${S.clips.length}</span>` : ''}</button><button data-tab="cine" class="${S.tab === 'cine' ? 'on' : ''}">Cinematic${cineCount() ? ` <span class="pill">${cineCount()}</span>` : ''}</button></div><div id="tabbody"></div>`;
+  m.innerHTML = `<div class="tabs"><button data-tab="players" class="${S.tab === 'players' ? 'on' : ''}">Players</button><button data-tab="gen" class="${S.tab === 'gen' ? 'on' : ''}">Video generator${S.clips.length ? ` <span class="pill">${S.clips.length}</span>` : ''}</button>${S.layout.cine === 'tab' ? `<button data-tab="cine" class="${S.tab === 'cine' ? 'on' : ''}">Cinematic${cineCount() ? ` <span class="pill">${cineCount()}</span>` : ''}</button>` : ''}</div><div id="tabbody"></div>`;
   $$('.tabs [data-tab]', m).forEach(b => b.onclick = () => { S.tab = b.dataset.tab; renderStudio(); });
   S.tab === 'players' ? renderPlayers() : S.tab === 'cine' ? renderCinematic() : renderGenerator();
+  if (keep) $('#tabbody').scrollTop = keep;
 }
 
 // ------------------------------------------------------------ players tab
@@ -423,15 +408,17 @@ function renderPlayers() {
       return `<div class="chiprow"><small>${label}</small>${ps.map(q => `<div class="chip ${q.steamid === S.player ? 'on' : ''}" data-p="${q.steamid}" title="${esc(q.name)}: ${q.kills} kills">${avatar(q.name, q.steamid, 28)}<span class="nm">${esc(q.name)}<small>${q.kills} / ${q.deaths} / ${q.assists}</small></span></div>`).join('')}</div>`;
     }).join('')}</div>
     <div class="player-head">${avatar(p.name, p.steamid, 52)}<div class="grow"><h2>${esc(p.name)}</h2><div class="muted">${esc(d.map)} \u00b7 ${d.rounds.length} rounds</div></div>
-      <div class="stat"><b>${p.kills}</b><span>KILLS</span></div><div class="stat"><b>${p.deaths}</b><span>DEATHS</span></div><div class="stat"><b>${p.assists}</b><span>ASSISTS</span></div></div>
-    <div class="split">
-      <div class="card flush"><div class="moments" id="moments"></div>
+      <div class="stat"><b>${p.kills}</b><span>KILLS</span></div><div class="stat"><b>${p.deaths}</b><span>DEATHS</span></div><div class="stat"><b>${p.assists}</b><span>ASSISTS</span></div>
+      <button class="btn sm" id="radar-tog">${S.layout.radar === 'off' ? 'Show radar' : 'Hide radar'}</button></div>
+    <div class="split fit">
+      <div class="card flush kills"><div class="moments" id="moments"></div>
         <div class="actionbar"><span id="selcount" class="muted"></span><span class="right"></span>
           <button class="btn sm" id="k-all">Select all</button><button class="btn sm" id="k-multi">Multi-kills</button><button class="btn sm" id="k-none">Clear</button>
           <button class="btn sm primary" id="k-add">${I('plus', 'sm')} Add to sequence</button></div></div>
-      <div class="card flush"><div class="radar-wrap"><div class="row" style="margin-bottom:8px"><b>Radar</b><span class="muted grow">where this player's kills happened</span>${(d.radar?.levels?.length || 0) > 1 ? `<div class="seg" id="floors">${[['both', 'Both floors'], ['upper', 'Upper'], ['lower', 'Lower']].map(([v, t]) => `<button data-floor="${v}" class="${S.floor === v ? 'on' : ''}">${t}</button>`).join('')}</div>` : ''}</div>
-        <div class="radar" id="radar"><canvas id="rc"></canvas></div>
-        <div class="legend"><span><i style="background:#fff;box-shadow:0 0 0 1px var(--line)"></i>selected</span><span><i style="background:var(--t)"></i>T</span><span><i style="background:var(--ct)"></i>CT</span><span>\u2715 victim</span>${(d.radar?.levels?.length || 0) > 1 ? '<span><i class="ring"></i>lower floor</span>' : ''}</div></div></div>
+      <div class="grip" id="kill-grip" role="separator" tabindex="0" title="Drag to resize. Double-click to reset."></div>
+      <div class="card flush radarcard"><div class="radar-wrap"><div class="row" style="margin-bottom:8px"><b>Radar</b><span class="muted grow">where this player's kills happened</span>${(d.radar?.levels?.length || 0) > 1 ? `<div class="seg" id="floors">${[['both', 'Both floors'], ['upper', 'Upper'], ['lower', 'Lower']].map(([v, t]) => `<button data-floor="${v}" class="${S.floor === v ? 'on' : ''}">${t}</button>`).join('')}</div>` : ''}</div>
+        <div class="radar-fit"><div class="radar" id="radar"><canvas id="rc"></canvas></div></div>
+        <div class="legend"><span><i style="background:#fff;box-shadow:0 0 0 1px var(--line)"></i>selected</span><span><i style="background:var(--radar-t)"></i>T</span><span><i style="background:var(--radar-ct)"></i>CT</span><span>\u2715 victim</span>${(d.radar?.levels?.length || 0) > 1 ? '<span><i class="ring"></i>lower floor</span>' : ''}</div></div></div>
     </div>`;
   $$('.chip', body).forEach(c => c.onclick = () => { S.player = c.dataset.p; S.sel = new Set(); persist(); renderPlayers(); });
   renderMoments();
@@ -444,6 +431,8 @@ function renderPlayers() {
   $('#k-add').onclick = () => addSelectedToSequence();
   $$('#floors [data-floor]', body).forEach(b => b.onclick = () => { S.floor = b.dataset.floor; $$('#floors button').forEach(x => x.classList.toggle('on', x === b)); drawRadar(); });
   new ResizeObserver(drawRadar).observe($('#radar'));
+  wireKillGrip();
+  $('#radar-tog').onclick = () => setLayout({ radar: S.layout.radar === 'off' ? 'right' : 'off' });
   syncSel();
 }
 function renderMoments() {
@@ -473,7 +462,7 @@ function renderMoments() {
 function syncSel() {
   if (!$('#selcount')) return;           // the Players tab is not on screen
   $$('#moments .kill').forEach(r => r.classList.toggle('sel', S.sel.has(+r.dataset.k)));
-  const n = S.sel.size; $('#selcount').textContent = n ? `${n} selected` : 'Click kills to select them';
+  const n = S.sel.size; $('#selcount').textContent = n ? `${n} selected` : 'None selected';
   $('#k-add').disabled = !n; drawRadar();
 }
 // The browser's default image scaling is low quality (it aliases when a 1024 px radar is shrunk), which looks blocky.
@@ -496,6 +485,7 @@ function radarScaled(im, W, H) {
 function drawRadar() {
   const cv = $('#rc'); if (!cv || !S.demo) return;
   const box = cv.parentElement, dpr = window.devicePixelRatio || 1, w = box.clientWidth, h = box.clientHeight;
+  if (w < 2 || h < 2) return;                             // the radar is hidden (shrinking the picture to nothing would never end)
   cv.width = w * dpr; cv.height = h * dpr; const c = cv.getContext('2d'); c.scale(dpr, dpr);
   const rd = S.demo.radar; if (!rd) { c.fillStyle = '#888'; c.fillText('No radar data', 12, 20); return; }
   const levels = rd.levels || [], two = levels.length > 1, fl = two ? S.floor : 'upper';
@@ -508,7 +498,7 @@ function drawRadar() {
   const [x0, x1, y0, y1] = rd.bounds, X = x => (x - x0) / (x1 - x0) * w, Y = y => (y1 - y) / (y1 - y0) * h;
   const lvl = z => (rd.z_split == null || z == null ? 'upper' : z <= rd.z_split ? 'lower' : 'upper');
   const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-  const col = t => (t === 2 ? css('--t') : t === 3 ? css('--ct') : '#aaa');
+  const col = t => (t === 2 ? css('--radar-t') : t === 3 ? css('--radar-ct') : '#aaa');
   const accent = css('--accent');
   const show = z => !two || fl === 'both' || lvl(z) === fl;
   for (const k of playerKills()) {
@@ -602,12 +592,12 @@ function renderGenerator() {
         <div class="linkrow" data-open="skin"><span>Skin changer (knife, gloves, agents ...)</span><span class="v">${esc(skinSummary(st))} ${I('chev', 'sm')}</span></div>
         <div class="linkrow" data-open="elements"><span>In-game elements</span><span class="v">${esc(elementsSummary(st))} ${I('chev', 'sm')}</span></div>
         <div class="linkrow" data-open="environment"><span>Environment (snow, rain, fog ...)</span><span class="v">${esc(environmentName(st.weather))} ${I('chev', 'sm')}</span></div>
-        <div class="linkrow" data-open="elements"><span>X-Ray</span><span class="v">${st.xray.mode === 'outline' ? 'Outline' : 'Off'} ${I('chev', 'sm')}</span></div>
+        <div class="linkrow" data-open="elements"><span>X-Ray</span><span class="v">${st.xray.mode === 'outline' ? 'Whole video' : fxCount('xray') ? `At ${fxCount('xray')} place${fxCount('xray') > 1 ? 's' : ''}` : 'Off'} ${I('chev', 'sm')}</span></div>
         <div class="linkrow" data-open="color"><span>Color correction</span><span class="v">${esc(gname)} ${I('chev', 'sm')}</span></div>
         <div class="linkrow" data-open="visual"><span>World tint</span><span class="v">${esc(wname_)} ${I('chev', 'sm')}</span></div>
         <div class="linkrow" data-open="visual"><span>Motion blur</span><span class="v">${mb} ${I('chev', 'sm')}</span></div>
         <div class="linkrow" data-open="talking"><span>Who is talking (voice list)</span><span class="v">${st.talking?.on ? 'On' : 'Off'} ${I('chev', 'sm')}</span></div>
-        <div class="linkrow" data-open="cine"><span>Cinematic camera shots</span><span class="v">${cineCount() ? cineCount() + ' of ' + S.clips.length + ' clips' : 'Off'} ${I('chev', 'sm')}</span></div>
+        <div class="linkrow" data-open="cine"><span>Cinematic camera shots</span><span class="v">${cineCount() ? cineCount() + ' of ' + S.clips.length + ' clips' : 'Off'} ${I(S.layout.cine === 'tab' ? 'chev' : 'down', 'sm')}</span></div>
         <div class="linkrow" data-open="camera"><span>Camera and weapon</span><span class="v">${st.camera.bob_on || st.camera.vm_on || !st.camera.recoil || st.camera.classic_scope || (st.camera.tracers || 'default') !== 'default' ? 'Custom' : 'Default'} ${I('chev', 'sm')}</span></div>
       </div></div>
       <div class="card"><h3>Input overlay</h3>
@@ -625,7 +615,7 @@ function renderGenerator() {
   const live = $('[data-live]', body); live.checked = st.hud_style === 'live';
   live.onchange = () => { st.hud_style = live.checked ? 'live' : (st.hud_style === 'live' ? 'spectator' : st.hud_style); persist(); };
   $$('[data-res]', body).forEach(b => b.onclick = () => { [st.width, st.height] = RES[b.dataset.res]; persist(); renderGenerator(); });
-  $$('[data-open]', body).forEach(b => b.onclick = () => ({ skin: skinDialog, color: colorDialog, camera: cameraDialog, sky: skyDialog, elements: elementsDialog, environment: environmentDialog, cine: () => { S.tab = 'cine'; renderStudio(); }, talking: talkingDialog }[b.dataset.open] || (() => settingsDialog('visual')))());
+  $$('[data-open]', body).forEach(b => b.onclick = () => ({ skin: skinDialog, color: colorDialog, camera: cameraDialog, sky: skyDialog, elements: elementsDialog, environment: environmentDialog, cine: () => { if (S.layout.cine === 'tab') { S.tab = 'cine'; renderStudio(); } else if (S.clips.length) $('.fxp', body)?.scrollIntoView({ behavior: 'smooth', block: 'center' }); else toast('Add clips first, then give them a shot in the sequence editor below'); }, talking: talkingDialog }[b.dataset.open] || (() => settingsDialog('visual')))());
   $('#g-edit').onclick = () => settingsDialog('interface');
   $('#g-inputs').onclick = inputsDialog;
   $('#g-create').onclick = e => createPopover(e.currentTarget);
@@ -676,20 +666,23 @@ function clipTitle(c) { const r = roundOf(c.round); return `${r ? roundName(r) :
 // Every clip can get one camera shot (stored on the clip as c.cine = {shot, where, seconds}). The shots themselves are
 // made in cinematic.py; this page only picks them. The little pictures are top-down sketches from /api/cinematic/preview.
 const cineCount = () => S.clips.filter(c => c.cine?.shot).length;
-const cineTweaked = cn => !!(cn.mirror || +cn.fov || +cn.height || +cn.tilt || +cn.angle || +cn.loose || cn.smooth === false || (cn.sway ?? 100) !== 100);
+const cineTweaked = cn => !!(cn.mirror || +cn.fov || +cn.height || +cn.tilt || +cn.angle || +cn.loose || cn.smooth === false || (cn.sway ?? 100) !== 100 || cn.turn != null);
+const cineCamera = (cn, shot) => { const all = S.style.cinematic.camera; return cn.camera || (!shot.victim && S.meta.cinematic_camera[all] ? all : shot.camera); };   // the camera a clip's shot ends up with
 function cineTweakDialog(i) {
   const c = S.clips[i], cn = c.cine, shot = S.meta.cinematic_shots.find(s => s.id === cn.shot);
+  const model = shot && !shot.victim ? S.meta.cinematic_on_model[cineCamera(cn, shot)] : null, turnDef = model ? Math.round(model.turn * 100) : 0;
   const num = (k, label, min, max, unit, def = 0) => `<label class="field">${label}<div class="slider"><input type="range" data-t="${k}" min="${min}" max="${max}" value="${+(cn[k] ?? def)}"><output>${+(cn[k] ?? def)}</output></div><span class="muted" style="font-size:11px">${unit}</span></label>`;
   modal({
     title: `Tweak: ${shot?.name || 'shot'} \u00b7 clip ${i + 1}`,
     body: `<div class="col" style="gap:12px"><label class="check"><input type="checkbox" data-t="mirror" ${cn.mirror ? 'checked' : ''}> Mirror (swap left and right)</label>
       <label class="check"><input type="checkbox" data-t="smooth" ${cn.smooth === false ? '' : 'checked'}> Smooth start and end <span class="muted">(off = constant speed)</span></label>
       ${num('angle', 'Camera angle', -180, 180, 'degrees around him: 0 = as designed, 90 = from the side, 180 = from the other side (use it to avoid a wall or get a better background)')}${num('loose', 'Looseness', 0, 100, 'percent: 0 = glued to him, higher = the camera floats and he drifts in the picture')}
-      ${num('fov', 'Lens (field of view)', -40, 40, 'negative = zoomed in, positive = wider')}${num('height', 'Camera height', -60, 200, 'game units up (+) or down (-)')}${num('tilt', 'Tilt (roll)', -30, 30, 'degrees, a constant slant ("dutch angle")')}${shot?.sway ? num('sway', 'Sway strength', 0, 300, 'percent: 100 = normal, 200 = rocks twice as much, 0 = no rocking', 100) : ''}
+      ${num('fov', 'Lens (field of view)', -40, 40, 'negative = zoomed in, positive = wider')}${num('height', 'Camera height', -60, 200, 'game units up (+) or down (-)')}${num('tilt', 'Tilt (roll)', -30, 30, 'degrees, a constant slant ("dutch angle")')}${model ? num('sway', 'Head motion', 0, 300, 'percent: how strongly the camera copies his head (lean, recoil, peek). 100 = as designed, 0 = steady', 100) + num('turn', 'Turn with him', 0, 100, 'percent: 100 = the camera swings round when he aims somewhere else, 0 = it keeps its direction', turnDef)
+        : shot?.sway ? num('sway', 'Sway strength', 0, 300, 'percent: 100 = normal, 200 = rocks twice as much, 0 = no rocking', 100) : ''}
       <label class="check"><input type="checkbox" id="tw-all"> Use these tweaks on every clip with a shot</label></div>`,
-    actions: [{ label: 'Reset', fn: () => { ['mirror', 'fov', 'height', 'tilt', 'smooth', 'sway', 'angle', 'loose'].forEach(k => delete cn[k]); persist(); renderStudio(); } }, { label: 'Done', primary: true, fn: () => {
+    actions: [{ label: 'Reset', fn: () => { ['mirror', 'fov', 'height', 'tilt', 'smooth', 'sway', 'turn', 'angle', 'loose'].forEach(k => delete cn[k]); persist(); renderStudio(); } }, { label: 'Done', primary: true, fn: () => {
       const m = $('#overlay-root .modal'), t = k => $(`[data-t="${k}"]`, m), all = $('#tw-all', m).checked;
-      const v = { mirror: t('mirror').checked, smooth: t('smooth').checked, fov: +t('fov').value, height: +t('height').value, tilt: +t('tilt').value, angle: +t('angle').value, loose: +t('loose').value, ...(t('sway') ? { sway: +t('sway').value } : {}) };
+      const v = { mirror: t('mirror').checked, smooth: t('smooth').checked, fov: +t('fov').value, height: +t('height').value, tilt: +t('tilt').value, angle: +t('angle').value, loose: +t('loose').value, ...(t('sway') ? { sway: +t('sway').value } : {}), ...(t('turn') && (cn.turn != null || +t('turn').value !== turnDef) ? { turn: +t('turn').value } : {}) };
       (all ? S.clips.filter(x => x.cine) : [c]).forEach(x => Object.assign(x.cine, v));
       persist(); renderStudio();
     } }],
@@ -714,6 +707,16 @@ function cineSvg(d, w = 150, h = 96) {                   // player path = grey d
     <circle cx="${X(first[0])}" cy="${Y(first[1])}" r="3" fill="var(--muted)"/><circle cx="${X(last[0])}" cy="${Y(last[1])}" r="4" fill="var(--text)"/>
     ${tri(d.cam[0], 'var(--accent)')}${tri(d.cam[d.cam.length - 1], 'var(--accent)')}</svg>`;
 }
+function cineSettingsHtml() {                             // used by the Cinematic tab and by the sequence editor (web/moments.js)
+  const cams = S.meta.cinematic_camera;
+  return `<label class="field">How the camera moves <select data-k="style.cinematic.camera"><option value="auto">Best for each shot</option>${Object.entries(cams).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select><span class="muted" style="font-size:11px">Each clip can have its own in the list below.</span></label>
+      <label class="field">Camera distance <div class="slider"><input type="range" data-k="style.cinematic.distance" min="0.5" max="2" step="0.05"><output></output></div><span class="muted" style="font-size:11px">1 = default, higher keeps the camera farther away (helps in narrow spots)</span></label>
+      <div class="field"><label class="check" style="margin-top:22px"><input type="checkbox" data-k="style.cinematic.hide_hud"> Hide the HUD during shots</label></div>
+      <label class="field">Camera command <span class="muted" style="font-size:11px">(switches CS2 to the third-person view)</span><input type="text" data-k="style.cinematic.view_command"></label>
+      <label class="field">Motion blur for clips with a shot <select data-k="style.cinematic.blur"><option value="video">Same as the video</option><option value="0">Off</option><option value="300">Light (300 fps)</option><option value="600">Medium (600 fps)</option><option value="900">Strong (900 fps)</option></select><span class="muted" style="font-size:11px">Applies to the whole clip. Higher = smoother camera moves, longer recording.</span></label>
+      <label class="field">Follow timing <div class="slider"><input type="range" data-k="style.cinematic.timing" min="-60" max="60" step="4"><output></output></div><span class="muted" style="font-size:11px">milliseconds. If he slips to one side of the picture whenever he starts or stops moving, try 16 or 32.</span></label>
+      <div class="field"><label class="check" style="margin-top:22px"><input type="checkbox" data-k="cfg.cine_sync"> Sync camera to game clock</label><span class="muted" style="font-size:11px">Turn on if every shot looks like normal spectating. The job log tells you after each recording.</span></div>`;
+}
 function renderCinematic() {
   const body = $('#tabbody'), shots = S.meta.cinematic_shots, where = S.meta.cinematic_where, cs = S.style.cinematic, cams = S.meta.cinematic_camera;
   const opts = (sel) => `<option value="">No shot</option>` + shots.map(s => `<option value="${s.id}" ${sel === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
@@ -721,24 +724,18 @@ function renderCinematic() {
     const cn = c.cine || {}, def = shots.find(s => s.id === cn.shot);
     return `<tr data-i="${i}"><td class="n">${i + 1}</td><td><b>${esc(clipTitle(c).replace('Round ', 'R'))}</b> ${esc(c.player)}<div class="muted" style="font-size:11px">${esc(c.label || '')} \u00b7 ${secs(c.end_tick - c.start_tick).toFixed(1)}s</div></td>
       <td><select data-f="shot">${opts(cn.shot)}</select></td>
-      <td><select data-f="camera" ${cn.shot ? '' : 'disabled'}><option value="">${def ? `Default (${esc(cams[def.victim || !cams[cs.camera] ? def.camera : cs.camera])})` : 'Default'}</option>${Object.entries(cams).map(([k, v]) => `<option value="${k}" ${cn.camera === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></td>
+      <td><select data-f="camera" ${cn.shot ? '' : 'disabled'}><option value="">${def ? `Default (${esc(def.victim || !cams[cs.camera] ? def.camera_name : cams[cs.camera])})` : 'Default'}</option>${Object.entries(cams).map(([k, v]) => `<option value="${k}" ${cn.camera === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></td>
       <td><select data-f="where" ${cn.shot ? '' : 'disabled'}>${Object.entries(where).map(([k, v]) => `<option value="${k}" ${(cn.where || def?.where) === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></td>
       <td><input type="number" data-f="seconds" min="1" max="30" step="0.5" style="width:70px" value="${cn.seconds || def?.seconds || ''}" ${cn.shot ? '' : 'disabled'}> <span class="muted">s</span></td>
       <td><button class="btn sm" data-tw ${cn.shot ? '' : 'disabled'}>${cineTweaked(cn) ? 'Tweaked' : 'Tweak'}</button></td></tr>`;
   }).join('');
   body.innerHTML = `
-    <div class="card cine-note"><b>Third-person camera shots.</b> <span class="muted">Pick a shot for a clip and the recorder films the player from outside for a few seconds (HLAE camera path), then goes back to his eyes. By default the camera keeps its own direction: he turns, the camera doesn't. The player's model is shown and the HUD can be hidden.</span>
+    <div class="card cine-note"><b>Third-person camera shots.</b> <span class="muted">Pick a shot for a clip and the recorder films the player from outside for a few seconds (HLAE), then goes back to his eyes. <i>Bolted to his head</i> copies every lean, recoil and peek; <i>Floats with him</i> is calmer; the other cameras keep their own direction while he turns. The player's model is shown and the HUD can be hidden.</span>
       <div class="muted" style="margin-top:6px">${I('shield', 'sm')} Still CS2 with <code>-insecure</code>, offline demos only. The camera is not checked against walls.</div></div>
     <div class="cine-grid" id="cine-grid">${shots.map(s => `<div class="cine-card" data-shot="${s.id}"><div class="cine-pic" data-pic="${s.id}"></div><b>${esc(s.name)}</b><div class="muted">${esc(s.blurb)}</div>
       <div class="row" style="margin-top:8px"><button class="btn sm" data-all="${s.id}" ${S.clips.length ? '' : 'disabled'}>Use on all clips</button></div></div>`).join('')}</div>
     <div class="card" style="margin-top:14px"><h3>Settings for all shots</h3><div class="grid3">
-      <label class="field">How the camera moves <select data-k="style.cinematic.camera"><option value="auto">Best for each shot</option>${Object.entries(cams).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select><span class="muted" style="font-size:11px">Each clip can have its own in the list below.</span></label>
-      <label class="field">Camera distance <div class="slider"><input type="range" data-k="style.cinematic.distance" min="0.5" max="2" step="0.05"><output></output></div><span class="muted" style="font-size:11px">1 = default, higher keeps the camera farther away (helps in narrow spots)</span></label>
-      <div class="field"><label class="check" style="margin-top:22px"><input type="checkbox" data-k="style.cinematic.hide_hud"> Hide the HUD during shots</label></div>
-      <label class="field">Camera command <span class="muted" style="font-size:11px">(switches CS2 to the third-person view)</span><input type="text" data-k="style.cinematic.view_command"></label>
-      <label class="field">Motion blur for clips with a shot <select data-k="style.cinematic.blur"><option value="video">Same as the video</option><option value="0">Off</option><option value="300">Light (300 fps)</option><option value="600">Medium (600 fps)</option><option value="900">Strong (900 fps)</option></select><span class="muted" style="font-size:11px">Applies to the whole clip. Higher = smoother camera moves, longer recording.</span></label>
-      <label class="field">Follow timing <div class="slider"><input type="range" data-k="style.cinematic.timing" min="-60" max="60" step="4"><output></output></div><span class="muted" style="font-size:11px">milliseconds. If he slips to one side of the picture whenever he starts or stops moving, try 16 or 32.</span></label>
-      <div class="field"><label class="check" style="margin-top:22px"><input type="checkbox" data-k="cfg.cine_sync"> Sync camera to game clock</label><span class="muted" style="font-size:11px">Turn on if every shot looks like normal spectating. The job log tells you after each recording.</span></div></div></div>
+      ${cineSettingsHtml()}</div></div>
     <div class="card flush" style="margin-top:14px"><div class="seq-h" style="padding:12px 16px 0"><b>Clips</b><span class="muted">${cineCount()} of ${S.clips.length} with a shot</span><span class="grow"></span><button class="btn sm" id="cine-none" ${cineCount() ? '' : 'disabled'}>Remove all shots</button></div>
       ${S.clips.length ? `<table class="seq cine-tbl"><thead><tr><th></th><th>Clip</th><th>Shot</th><th>Camera</th><th>When</th><th>Length</th><th>Tweaks</th></tr></thead><tbody>${rows}</tbody></table>`
         : `<div class="empty-small">No sequences yet. Add clips in the Video generator tab (Create sequences), then come back here.</div>`}</div>`;
@@ -777,7 +774,7 @@ const clipsDeaths = c => S.demo.kills.filter(k => k.victim_steamid === c.steamid
 const FLAG_SHORT = { headshot: 'HS', wallbang: 'WB', thru_smoke: 'Smoke', blind: 'Blind', noscope: 'No-scope', airborne: 'Air', assisted_flash: 'Flash' };
 function seqTotal() {            // length of the finished video (crossfades record a little extra, see recorder.fade_pad_seconds)
   const n = S.clips.length, t = fadeLen();
-  return S.clips.reduce((a, c) => a + secs(c.end_tick - c.start_tick), 0) + (n && t ? (n + 1) * t : 0);
+  return S.clips.reduce((a, c) => a + secs(c.end_tick - c.start_tick) + slowExtra(c), 0) + (n && t ? (n + 1) * t : 0);
 }
 function seqHeader() {
   const n = S.clips.length, el = $('#seq-count');
@@ -900,6 +897,7 @@ function renderSequences() {
   for (let s = Math.ceil((T0 - rd.live_tick) / TICK / step) * step; rd.live_tick + s * TICK <= T1; s += step) {
     ruler += `<div class="rt" style="left:${pct(rd.live_tick + s * TICK)}%"><span>${mmss(Math.max(0, s))}</span></div>`;
   }
+  const laneH = {};                                       // lanes with effects are taller
   const lanes = here.map(({ c, i }) => {
     const kills = clipsKills(c), deaths = clipsDeaths(c), isSel = c.id === S.clipSel;
     const marks = kills.map((k, j) => {
@@ -907,13 +905,15 @@ function renderSequences() {
       const near = inside && ((k.tick - c.start_tick) / TICK + t < 0.5 || (c.end_tick - k.tick) / TICK + t < 1.0);
       return `<span class="km ${inside ? (near ? 'near' : 'in') : 'out'}" style="left:${pct(k.tick)}%" title="Kill ${j + 1} \u00b7 ${fmtT(secs(k.tick - rd.live_tick))} \u00b7 ${esc(wname(k.weapon))} \u2192 ${esc(k.victim)}${inside ? (near ? ' \u00b7 very close to the edge of the clip' : '') : ' \u00b7 NOT in this clip'}">${j + 1}</span>`;
     }).join('') + deaths.map(k => `<span class="dm" style="left:${pct(k.tick)}%" title="${esc(c.player)} dies \u00b7 ${fmtT(secs(k.tick - rd.live_tick))}">\u00d7</span>`).join('');
+    const bars = fxBars(c, pct);
+    laneH[c.id] = 58 + bars.rows * 17;
     const padPct = (t / Math.max(0.1, secs(c.end_tick - c.start_tick)) * 100).toFixed(2);
-    return `<div class="lane ${isSel ? 'on' : ''}">${marks}
+    return `<div class="lane ${isSel ? 'on' : ''}" style="height:${laneH[c.id]}px">${marks}${bars.html}
       <div class="blk ${isSel ? 'on' : ''}" data-id="${c.id}" style="left:${pct(c.start_tick)}%;width:${((c.end_tick - c.start_tick) / span * 100).toFixed(3)}%">
         ${t ? `<i class="pad l" style="width:${padPct}%" title="Extra ${t}s recorded for the crossfade"></i><i class="pad r" style="width:${padPct}%" title="Extra ${t}s recorded for the crossfade"></i>` : ''}
         <b class="h hl" data-h="l"></b><span class="bl"><em>${i + 1}</em> ${esc(c.label)}</span><span class="bt"></span><b class="h hr" data-h="r"></b></div></div>`;
   }).join('');
-  const labels = here.map(({ c, i }) => `<div class="ll ${c.id === S.clipSel ? 'on' : ''}" data-id="${c.id}" data-pick="${c.id}"><em>${i + 1}</em><span>${esc(c.player)}<small>${c.kills}K \u00b7 ${secs(c.end_tick - c.start_tick).toFixed(1)}s</small></span></div>`).join('');
+  const labels = here.map(({ c, i }) => `<div class="ll ${c.id === S.clipSel ? 'on' : ''}" style="height:${laneH[c.id]}px" data-id="${c.id}" data-pick="${c.id}"><em>${i + 1}</em><span>${esc(c.player)}<small>${c.kills}K \u00b7 ${secs(c.end_tick - c.start_tick).toFixed(1)}s</small></span></div>`).join('');
   const neighbours = [...roundsWith].map(r => roundOf(r)).filter(Boolean).sort((a, b) => a.round - b.round);
   const ni = neighbours.findIndex(r => r.round === rd.round);
 
@@ -925,7 +925,7 @@ function renderSequences() {
     const inside = inC(k), near = inside && ((k.tick - sel.start_tick) / TICK + t < 0.5 || (sel.end_tick - k.tick) / TICK + t < 1.0);
     const st = !inside ? '<span class="chip bad">Not in clip</span>' : near ? '<span class="chip warn">Very close to the edge</span>' : '<span class="chip ok">In clip</span>';
     return `<tr class="${inside ? '' : 'dim'}"><td>${j + 1}</td><td class="mono">${fmtT(secs(k.tick - r0))}</td><td>${wsvg(k.weapon, k.attacker_team)}</td><td>${esc(k.victim)}</td>
-      <td class="muted">${(k.flags || []).map(f => FLAG_SHORT[f] || f).join(' \u00b7 ')}</td><td>${st}</td>
+      <td class="muted">${(k.flags || []).map(f => FLAG_SHORT[f] || f).join(' \u00b7 ')}</td><td>${st}</td><td>${fxKillCell(sel, k.tick, inside)}</td>
       <td style="text-align:right">${inside && !near ? '' : `<button class="btn sm" data-inc="${k.tick}">${inside ? 'Add margin' : 'Include'}</button>`}</td></tr>`;
   }).join('');
   const stepper = (side, label, val) => `<div class="stp"><span class="lb">${label}</span>
@@ -946,7 +946,7 @@ function renderSequences() {
       <span class="muted">Zoom</span><button class="btn sm" data-act="zout">\u2212</button><span class="muted" style="min-width:28px;text-align:center">${SEQ.zoom}\u00d7</span><button class="btn sm" data-act="zin">+</button></div>
       ${here.length ? `<div class="tl-grid"><div class="tl-labels"><div class="tl-corner"></div>${labels}</div>
         <div class="tl-scroll"><div class="tl-inner" style="width:${SEQ.zoom * 100}%" data-t0="${T0}" data-span="${span}"><div class="tl-ruler">${ruler}</div>${lanes}</div></div></div>
-        <div class="muted" style="font-size:11px;padding:6px 2px 0">Drag a block to move it \u00b7 drag its edges to trim \u00b7 hold Alt for free movement. </div><div class="legend"><span><i class="km in">1</i> kill inside the clip</span><span><i class="km near">2</i> kill very close to the clip edge</span><span><i class="km out">3</i> kill NOT in the clip</span><span><i class="dm">\u00d7</i> player dies</span></div>`
+        <div class="muted" style="font-size:11px;padding:6px 2px 0">Drag a block to move it \u00b7 drag its edges to trim \u00b7 hold Alt for free movement \u00b7 the thin bars are effects and shots: click to change, drag their ends</div><div class="legend"><span><i class="km in">1</i> kill inside the clip</span><span><i class="km near">2</i> kill very close to the clip edge</span><span><i class="km out">3</i> kill NOT in the clip</span><span><i class="dm">\u00d7</i> player dies</span></div>`
         : `<div class="empty-small" style="padding:26px">No clips in this round yet. Pick a round that has a number on the overview.</div>`}</div>
     <div class="seq-sec detail"><div class="seq-h"><b>Clip ${si + 1} of ${S.clips.length}</b><input type="text" id="cl-name" value="${esc(sel.label)}" style="height:28px;max-width:230px"><span class="muted">${esc(sel.player)} \u00b7 ${esc(clipTitle(sel))}</span><span class="grow"></span>
         <button class="btn sm" data-act="earlier" ${si > 0 ? '' : 'disabled'}>\u25c0 Earlier in video</button><button class="btn sm" data-act="later" ${si < S.clips.length - 1 ? '' : 'disabled'}>Later in video \u25b6</button><button class="btn sm" data-act="dup">Duplicate</button><button class="btn sm" data-act="remove">${I('trash', 'sm')} Remove</button></div>
@@ -955,7 +955,7 @@ function renderSequences() {
       <div class="muted" style="font-size:11px;margin:4px 0 10px">Times are seconds into the round. Changes apply immediately, the block above moves and you get a confirmation at the top.</div>
       <div class="seq-h"><b>Kills in this round</b><span class="muted">${kills.length - out.length} of ${kills.length} in this clip</span><span class="grow"></span>
         ${out.length ? `<button class="btn sm primary" data-act="incall">Include all ${kills.length} kills</button>` : '<span class="chip ok">All kills are in the clip</span>'}</div>
-      <table class="seq kt"><tbody>${rows || '<tr><td class="muted">No kills by this player in the round.</td></tr>'}</tbody></table></div>`;
+      <table class="seq kt"><tbody>${rows || '<tr><td class="muted">No kills by this player in the round.</td></tr>'}</tbody></table>${fxPanel(sel)}</div>`;
 
   // ---- wiring
   const sc = $('.tl-scroll', card); if (sc) sc.scrollLeft = SEQ.scroll;
@@ -986,6 +986,7 @@ function renderSequences() {
     seqEdit(describeRangeAfter(sel, si, r, s0, e0), () => setRange(sel, r[0], r[1], sd));
   });
   $$('[data-inc]', card).forEach(b => b.onclick = () => includeKills(sel, [+b.dataset.inc]));
+  wireFx(card, sel, si);
   const nm = $('#cl-name', card); if (nm) nm.oninput = () => { sel.label = nm.value; persist(); };
 
   // strip: select + reorder by dragging
@@ -1005,6 +1006,7 @@ function renderSequences() {
   // timeline: drag a block to move it, drag an edge to trim
   const inner = $('.tl-inner', card);
   if (inner) inner.onpointerdown = e => {
+    const bar = e.target.closest('.fxb'); if (bar && e.button === 0) { dragFx(e, bar, inner, span); return; }
     const blk = e.target.closest('.blk'); if (!blk || e.button !== 0) return;
     const c = S.clips.find(x => x.id === blk.dataset.id), i = seqIndex(c.id);
     const mode = e.target.dataset.h || 'move', ppt = inner.getBoundingClientRect().width / span;
@@ -1177,11 +1179,11 @@ function settingsDialog(tab = 'interface') {
 }
 
 function colorDialog() {
-  let req = 0, timer, root, maps = [];
+  let root, maps = [], view = null, loaded = null, turnNo = 0, settle;
   const m = modal({
     title: 'Color correction', wide: true, onClose: () => { persist(); S.tab === 'gen' && renderGenerator(); },
-    body: `<div class="color-grid"><div><div class="pic"><img id="cc-img" alt="preview"></div>
-        <div class="muted" style="margin-top:8px;font-size:11px">Preview on a map picture. The same FFmpeg filters are used on your video.</div>
+    body: `<div class="color-grid"><div><div class="pic"><img id="cc-img" alt="preview"><canvas id="cc-live" class="off"></canvas></div>
+        <div class="muted" style="margin-top:8px;font-size:11px">Follows the sliders while you drag. When you let go, it is drawn with the same FFmpeg filters as your video.</div>
         <label class="field" style="margin-top:8px">Preview map<select id="cc-map"><option value="">Loading...</option></select></label>
         <div class="row" style="margin-top:8px"><button class="btn sm" id="cc-pic">Use my screenshot...</button></div></div>
       <div><label class="field">Preset<select data-k="style.grade.preset">${Object.entries(S.meta.grade_presets).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select></label>
@@ -1189,7 +1191,7 @@ function colorDialog() {
         <div class="sliders">${[['strength', 'Preset strength', 0, 100], ['brightness', 'Brightness', -100, 100], ['contrast', 'Contrast', -100, 100], ['saturation', 'Saturation', -100, 100], ['gamma', 'Gamma', -100, 100], ['temperature', 'Temperature', -100, 100], ['tint', 'Tint', -100, 100], ['sharpness', 'Sharpness', 0, 100], ['vignette', 'Vignette', 0, 100], ['grain', 'Film grain', 0, 100]]
           .map(([k, l, a, b]) => `<div class="s"><span>${l}</span><input type="range" data-k="style.grade.${k}" min="${a}" max="${b}"><output></output></div>`).join('')}</div></div></div>`,
     actions: [{ label: 'Confirm', primary: true }],
-    onOpen: mm => { root = mm.el; wire(mm.body, () => schedule()); loadMaps(); },
+    onOpen: mm => { root = mm.el; try { view = gradeView($('#cc-live', root)); } catch { view = null; } wire(mm.body, () => schedule()); loadMaps(); },
   });
   async function loadMaps() {
     try { maps = (await api('/api/maps')).maps; } catch { maps = []; }
@@ -1203,9 +1205,33 @@ function colorDialog() {
     sel.onchange = () => { S.previewSrc = sel.value; schedule(); };
     schedule();
   }
-  function schedule() { (schedule.t ||= liveTrigger(refresh))(); }
-  async function refresh() {
-    try { const b = await api('/api/preview/grade', { style: S.style, source: S.previewSrc || null }); setBlobSrc($('#cc-img', root), b); } catch (e) { fail(e); }
+  // While a slider moves, web/grade.js draws the picture here at once. A moment after the last change FFmpeg draws the real one.
+  function schedule() {
+    const no = ++turnNo, live = view && loaded === (S.previewSrc || '');
+    if (live && view.draw(gradeNumbers(S.style.grade, S.meta), S.style.dof)) $('#cc-live', root).classList.remove('off');
+    clearTimeout(settle);
+    if (!live) { loadPlain(); (schedule.t ||= liveTrigger(refresh))(); return; }
+    settle = setTimeout(() => refresh(no), 220);
+  }
+  async function refresh(no = turnNo) {
+    try {
+      const b = await api('/api/preview/grade', { style: S.style, source: S.previewSrc || null }), img = $('#cc-img', root);
+      if (no !== turnNo && view && loaded !== null) return;                         // the slider moved on: keep the live picture
+      setBlobSrc(img, b); await img.decode().catch(() => {});
+      if (no !== turnNo) return;
+      if (view && loaded === (S.previewSrc || '')) { view.show(img); $('#cc-live', root).classList.remove('off'); } else $('#cc-live', root).classList.add('off');
+    } catch (e) { fail(e); }
+  }
+  async function loadPlain() {                                                       // the untouched picture the live preview works on
+    const src = S.previewSrc || '';
+    if (!view || loadPlain.busy === src) return;
+    loadPlain.busy = src;
+    try {
+      const url = URL.createObjectURL(await api('/api/preview/grade', { style: { ...S.style, grade: clone(S.meta.defaults.grade), dof: { ...S.style.dof, on: false } }, source: src || null }));
+      await view.load(url); URL.revokeObjectURL(url);
+      loaded = src;
+    } catch { /* the FFmpeg picture still comes */ } finally { loadPlain.busy = null; }
+    if (loaded === src && src === (S.previewSrc || '')) schedule();
   }
   $('#cc-reset', m.el).onclick = () => { S.style.grade = clone(S.meta.defaults.grade); persist(); m.close(); colorDialog(); };
   $('#cc-pic', m.el).onclick = async () => { const p = await pickFile('file', 'Choose a screenshot', [['Images', '*.png *.jpg *.jpeg *.bmp']]); if (p) { S.previewSrc = p; loadMaps(); } };
@@ -1434,14 +1460,15 @@ function elementsDialog() {
         ${row(E + 'smoke.on', 'Change smoke color', tc(E + 'smoke'), 'Applies to smokes thrown after the clip starts.')}
         ${row(E + 'trails.on', 'Change grenade trail color', tc(E + 'trails'))}
         ${row(E + 'teamid.on', 'Change team marker color', tc(E + 'teamid'), 'The coloured mark above players.')}
-        ${row('style.xray.color_on', 'Change X-Ray color', tc('style.xray'), 'Needs X-Ray below to be on.')}
+        ${row('style.xray.color_on', 'Change X-Ray color', tc('style.xray'), 'For X-Ray below and for X-ray effects.')}
       </div><div class="cside">
         <div class="cbox"><span class="lb">Custom sky</span><button class="btn" id="el-sky"></button></div>
         <div class="cbox"><span class="lb">Killfeed appearance</span><button class="btn" id="el-kf"></button></div>
       </div></div>
       <div class="section-title" style="margin-top:18px">X-Ray</div>
-      <div class="grid2"><label class="field">Mode<select data-k="style.xray.mode"><option value="off">Off</option><option value="outline">Outline through walls</option></select></label>
+      <div class="grid2"><label class="field">Mode<select data-k="style.xray.mode"><option value="off">Off, or only at the kills you choose</option><option value="outline">Outline through walls, whole video</option></select></label>
         <div class="col" style="gap:2px;margin-top:22px"><label class="check"><input type="checkbox" data-k="style.xray.hide_smoke"> Do not outline smoke grenades</label></div></div>
+      <div class="muted" style="font-size:11.5px;margin:8px 0">For X-ray at one kill only: sequence editor, <b>+ Effect</b> next to the kill.</div>${xrayOptions()}
       <div class="muted" style="font-size:11.5px;margin-top:6px">CS2 has one X-ray style: the spectator outline (<span class="mono">spec_show_xray</span>). HLAE can recolour it, but neither of them has a solid-fill or skeleton mode, so those are not offered here rather than faking them.</div>
       <div class="section-title" style="margin-top:18px">Effects</div>
       <div class="grid2"><div><label class="check"><input type="checkbox" data-k="${E}flash.on"> Reduce flashbang effect</label>
@@ -1456,7 +1483,7 @@ function elementsDialog() {
       const sync = () => { $$('.crow', mm.body).forEach(r => r.classList.toggle('on', !!get(S, r.dataset.en))); const kf = $('.crow[data-en$="killfeed.on"]', mm.body), mode = S.style.elements.killfeed.mode; kf.dataset.mode = mode; $('.kf-hint', kf).textContent = KF_HINTS[mode] || ''; };
       const labels = () => { $('#el-sky', mm.body).textContent = skyName(S.style.sky); $('#el-kf', mm.body).textContent = S.style.elements.killfeed.look_on ? 'Customized' : 'Default'; };
       wire(mm.body, k => { if (/\.(on|tint|color_on|mode)$/.test(k)) sync(); });
-      sync(); labels();
+      sync(); labels(); wireXray(mm.body);
       $('#el-sky', mm.body).onclick = () => skyDialog(labels);
       $('#el-kf', mm.body).onclick = () => killfeedDialog(labels);
     },
@@ -1656,10 +1683,11 @@ function refreshChecks() {
   const v = $('#hlae-ver'); if (v) v.innerHTML = hlaeNote();
 }
 const hlaeNote = () => (S.check.hlae_version ? `HLAE ${S.check.hlae_version} found. ${S.check.hlae_old ? '<span class="pill bad">too old for the live HUD: update to 2.194.0+</span>' : '<span class="pill ok">supports mirv_pov</span>'}` : (S.check.hlae ? 'HLAE found.' : 'HLAE.exe not found at that path.'));
+const SET_TABS = { general: 'General', look: 'Appearance and layout', advanced: 'Advanced' };
 function renderSettings() {
   const m = $('#main');
-  m.innerHTML = `<h1 class="page-title">Settings</h1><div class="settings">
-    <div class="card col"><h3>Programs</h3>
+  m.innerHTML = `<h1 class="page-title">Settings</h1><div class="tabs">${Object.entries(SET_TABS).map(([k, t]) => `<button data-st="${k}" class="${S.setTab === k ? 'on' : ''}">${t}</button>`).join('')}</div><div class="settings" data-show="${S.setTab}">
+    <div class="card col" data-sec="general"><h3>Programs</h3>
       ${pathField('HLAE.exe (or its folder)', 'hlae_path', 'file', [['HLAE', 'HLAE.exe']])}<div class="muted" id="hlae-ver" style="margin-top:-4px">${hlaeNote()}</div>
       ${pathField('Counter-Strike 2 folder', 'cs2_path', 'folder', [], 'The folder that contains <span class="mono">game</span>, e.g. ...\\steamapps\\common\\Counter-Strike Global Offensive')}
       ${pathField('FFmpeg', 'ffmpeg_path', 'file', [['ffmpeg', 'ffmpeg.exe']], 'Needed to make the finished video and the colour preview. Leave empty to find it automatically (HLAE\'s copy, PATH, winget). If there is a red cross, install it with <span class="mono">winget install Gyan.FFmpeg</span> or choose ffmpeg.exe here.')}
@@ -1668,38 +1696,33 @@ function renderSettings() {
       <label class="check"><input type="checkbox" data-k="cfg.auto_launch"> Start HLAE and CS2 automatically</label>
       <label class="check"><input type="checkbox" data-k="cfg.own_cfg_folder"> Keep recording scripts out of the CS2 folder <span class="muted">(uses a copy of your CS2 settings; turn off only if recording stops working)</span></label>
       <label class="field">Extra CS2 launch options<input type="text" data-k="cfg.extra_launch_args" placeholder="optional (-insecure is always added; VAC switches are ignored)"></label></div>
-    <div class="card col"><h3>Camera and live HUD</h3>
+    <div class="card col" data-sec="advanced"><h3>Camera and live HUD</h3>
       <label class="field">Camera command<input type="text" data-k="cfg.spec_command"><span class="hint">{slot} is the player's number in the demo, read automatically.</span></label>
       <label class="field">Slot offset<input type="number" data-k="cfg.spec_slot_offset" style="max-width:100px"></label>
       <label class="field">Live HUD command<input type="text" data-k="cfg.pov_command"><span class="hint">Runs before the demo loads (HLAE requires that). {steamid64} {userid} {slot} {accountid} {name} are filled in per player.</span></label>
       <div class="row"><button class="btn" id="hud-lab">${I('wand')} Run HUD test</button><span class="muted">Records one 4-second clip so you can check the live-player HUD in a minute.</span></div></div>
-    <div class="card col"><h3>Tools</h3>
+    <div class="card col" data-sec="advanced"><h3>Tools</h3>
       <label class="field">ReShade preset (.ini)<div class="pathfield"><input type="text" data-k="cfg.reshade_preset_path"><button class="btn" data-browse="reshade_preset_path" data-kind="file" data-types='[["ReShade preset","*.ini"]]'>Browse</button></div><span class="hint">${S.check.reshade_ini ? 'ReShade found in the CS2 folder.' : 'ReShade.ini not found in the CS2 folder: install ReShade for cs2.exe first.'}</span></label>
       <label class="field">Custom DLL to load (advanced)<div class="pathfield"><input type="text" data-k="cfg.skin_dll_path"><button class="btn" data-browse="skin_dll_path" data-kind="file" data-types='[["DLL","*.dll"]]'>Browse</button></div></label></div>
-    <div class="card col"><h3>Working with several demos</h3>
+    <div class="card col" data-sec="general"><h3>Working with several demos</h3>
       <label class="field">Video settings<select id="demo-settings"><option value="shared">Same for every demo</option><option value="separate">Separate for each demo (new demos start with the defaults)</option></select></label>
       <div class="muted" id="ds-hint"></div>
       <button class="btn" id="ds-copy" style="align-self:flex-start">Copy this demo's settings to all demos</button></div>
-    <div class="card col"><h3>Updates</h3>
+    <div class="card col" data-sec="general"><h3>Updates</h3>
       <div>You have version <b>${esc(S.meta.version)}</b>. <span class="muted" id="upd-msg"></span></div>
       <div class="row"><button class="btn" id="upd-check">Check for updates</button><button class="btn primary" id="upd-show" hidden>Show update</button></div>
       <label class="check"><input type="checkbox" data-k="cfg.check_updates"> Check when the app starts <span class="muted">(asks GitHub for the newest version; nothing about you or your demos is sent)</span></label></div>
-    <div class="card col"><h3>Appearance</h3>
-      <div><div class="muted" style="margin-bottom:6px">Mode</div><div class="seg" id="mode-seg">${[['dark', 'Dark'], ['light', 'Light'], ['system', 'Same as Windows']].map(([v, t]) => `<button data-mode="${v}" class="${S.theme.mode === v ? 'on' : ''}">${t}</button>`).join('')}</div></div>
-      <div><div class="muted" style="margin-bottom:6px">Accent color <span style="font-size:11px">(selection, sliders, links)</span></div>
-        <div class="swatches">${ACCENTS.map(a => `<button class="swatch ${S.theme.accent === a[0] ? 'on' : ''}" data-accent="${a[0]}" title="${a[0]}" style="background:${a[1]}"></button>`).join('')}
-        <input type="color" id="accent-custom" value="${S.theme.custom || '#5b9dff'}" title="Your own color"></div></div>
-      <label class="check"><input type="checkbox" data-k="cfg.steam_avatars"> Show Steam profile pictures <span class="muted">(looked up on steamcommunity.com from the players' Steam IDs)</span></label>
-    </div>
+    ${appearanceCards()}
+    <div class="card col" data-sec="general"><h3>Players</h3>
+      <label class="check"><input type="checkbox" data-k="cfg.steam_avatars"> Show Steam profile pictures <span class="muted">(looked up on steamcommunity.com from the players' Steam IDs)</span></label></div>
   </div>`;
   wire(m);
   $$('[data-browse]', m).forEach(b => b.onclick = async () => {
     const p = await pickFile(b.dataset.kind, 'Choose', JSON.parse(b.dataset.types)); if (!p) return;
     S.cfg[b.dataset.browse] = p; $(`[data-k="cfg.${b.dataset.browse}"]`, m).value = p; persistCfg(b.dataset.browse);
   });
-  $$('[data-mode]', m).forEach(b => b.onclick = () => setMode(b.dataset.mode));
-  $$('[data-accent]', m).forEach(b => b.onclick = () => { S.theme.accent = b.dataset.accent; applyTheme(S.theme); persist(); renderSettings(); });
-  $('#accent-custom').oninput = e => { S.theme.accent = 'custom'; S.theme.custom = e.target.value; applyTheme(S.theme); persist(); };
+  $$('[data-st]', m).forEach(b => b.onclick = () => { S.setTab = b.dataset.st; renderSettings(); m.scrollTop = 0; });
+  wireAppearance(m);
   $('#hud-lab').onclick = runHudTest;
   const updShow = () => {
     const u = S.update;
@@ -1716,8 +1739,8 @@ function renderSettings() {
   const ds = $('#demo-settings', m), dsShow = () => {
     ds.value = S.demoSettings;
     $('#ds-hint', m).textContent = S.demoSettings === 'separate'
-      ? 'Resolution, effects, colors, skins, overlay and everything else on the Video generator and Cinematic tabs is remembered per demo. Switching demos switches the settings.'
-      : 'Anything you change on the Video generator and Cinematic tabs applies to all demos. Clips and chosen kills are always separate.';
+      ? 'Resolution, effects, colors, skins, overlay and everything else on the Video generator tab is remembered per demo. Switching demos switches the settings.'
+      : 'Anything you change on the Video generator tab applies to all demos. Clips and chosen kills are always separate.';
     $('#ds-copy', m).hidden = S.demoSettings !== 'separate' || !S.demo || S.lib.length < 2;
   };
   ds.onchange = () => { S.demoSettings = ds.value; persist(); dsShow(); toast(S.demoSettings === 'separate' ? 'Each demo now has its own settings' : 'All demos now use the settings of the open demo'); };
@@ -1739,16 +1762,33 @@ async function runHudTest() {
 }
 
 // ============================================================ help
-function renderHelp() {
-  $('#main').innerHTML = `<div class="about page"><img src="/web/assets/logo.svg" alt=""><div><div class="wordmark">cs-clipper <span>Studio</span></div><div class="muted">Version ${esc(S.meta.version)}</div></div></div><h1 class="page-title">How it works</h1><div class="card col" style="max-width:780px;line-height:1.6">
+function renderHelp() {                                  // the one page behind the app icon: guide, change notes, about
+  const tabs = { guide: 'How it works', new: "What's new", about: 'About' }, cur = tabs[S.helpTab] ? S.helpTab : 'guide';
+  const page = {
+    guide: () => `<div class="card col" style="line-height:1.6">
     <div><b>1. Open a demo.</b> Choose a .dem, .dem.zst or .dem.bz2 file. The app reads every kill and draws a radar from where players walked.</div>
     <div><b>2. Pick kills.</b> On <i>Players</i> choose the player, click the kills you want and press <i>Add to sequence</i>.</div>
     <div><b>3. Shape the video.</b> On <i>Video generator</i> reorder or trim clips, set resolution, FPS and quality, and open <i>Edit sequence settings</i> for HUD, motion blur, color, tint, camera and weapon options.</div>
-    <div><b>3b. Cinematic shots (optional).</b> On <i>Cinematic</i> give a clip a third-person camera shot (hero angle, orbit, crane ...). Try one short clip first.</div>
+    <div><b>3b. Effects and camera shots (optional).</b> In the sequence editor press <i>+ Effect</i> next to a kill: X-ray, slow motion, zoom, color look, no HUD, your own commands, or a third-person camera shot. Try one short clip first. If you prefer the separate Cinematic tab, switch it on in Settings &gt; Appearance and layout.</div>
     <div><b>4. Render.</b> <i>Add to queue</i>, then <i>Start queue</i>. HLAE starts CS2, records every clip, then FFmpeg builds the video. Do not touch the game window while it records.</div>
     <div class="note">CS2 is started with <b>-insecure</b> while recording. Close it before you queue for matchmaking or FACEIT.</div>
-    <div><b>Live HUD.</b> If the live-player HUD does not appear: Settings &gt; <i>Run HUD test</i> records a 4-second clip to check it. If it still fails, open the job card and press <i>Export diagnostics</i>.</div>
-    <div class="muted">cs-clipper Studio ${esc(S.meta.version)} \u00b7 everything runs on your computer.</div></div>`;
+    <div><b>Live HUD.</b> If the live-player HUD does not appear: Settings &gt; <i>Run HUD test</i> records a 4-second clip to check it. If it still fails, open the job card and press <i>Export diagnostics</i>.</div></div>`,
+    new: () => `<div class="card">${notesHtml(S.meta.changelog || [])}</div>`,
+    about: () => `<div class="card col" style="line-height:1.6">
+      <div>Turns CS2 demos into highlight videos, with HLAE and FFmpeg. Everything runs on this computer.</div>
+      <div class="muted">CS2 is always started with <b>-insecure</b> and the app is only for watching demos. Not affiliated with or endorsed by Valve. Weapon icons, map pictures and radars are Valve artwork (see the README).</div>
+      <div class="row wrap"><button class="btn" id="h-safe">${I('shield', 'sm')} Why recording is VAC-safe</button><button class="btn" id="h-upd">${I('refresh', 'sm')} Check for updates</button><span class="muted" id="h-msg"></span></div></div>`,
+  };
+  $('#main').innerHTML = `<div class="hub"><div class="about page"><img src="/web/assets/logo.svg" alt=""><div><div class="wordmark">cs-clipper <span>Studio</span></div><div class="muted">Version ${esc(S.meta.version)}</div></div></div>
+    <div class="tabs">${Object.entries(tabs).map(([k, t]) => `<button data-h="${k}" class="${k === cur ? 'on' : ''}">${t}</button>`).join('')}</div>${page[cur]()}</div>`;
+  $$('[data-h]').forEach(b => b.onclick = () => { S.helpTab = b.dataset.h; renderHelp(); });
+  if (cur === 'about') {
+    $('#h-safe').onclick = safetyDialog;
+    $('#h-upd').onclick = async () => {
+      const msg = $('#h-msg'); msg.textContent = 'Checking ...';
+      try { const u = await checkUpdates(true); msg.textContent = u.newer ? '' : 'You have the newest version.'; if (updateReady()) updateDialog(); else if (u.newer) msg.textContent = `Version ${u.latest} is being built. Try again in 15 minutes.`; } catch (e) { msg.textContent = e.message; }
+    };
+  }
 }
 
 // ============================================================ boot
@@ -1757,16 +1797,20 @@ async function boot() {
     const st = await api('/api/state');
     S.meta = st; S.cfg = st.config; S.check = st.check; S.lib = st.library;
     S.style = deepMerge(clone(st.defaults), st.state.style || {});
-    S.theme = st.state.theme?.mode ? st.state.theme : { mode: 'dark', accent: 'Blue' };
+    S.theme = cleanTheme(st.state.theme); S.layout = cleanLayout(st.state.layout);
     S.projects = st.state.projects || {};
     S.demoSettings = st.state.demoSettings === 'separate' ? 'separate' : 'shared';
     S.mapPics = st.state.mapPics || {};
     try { S.wm = await (await fetch('/web/assets/weapons/manifest.json')).json(); } catch { S.wm = {}; }
-    applyTheme(S.theme);
+    applyTheme(); applyLayout(); wireLibGrip();
     const last = st.state.lastDemo;
     render();
     if (last && S.lib.some(d => d.id === last)) await selectDemo(last);
     pollQueue();
+    if (st.state.lastVersion !== S.meta.version) {
+      if (Object.keys(st.state).length && !(vcmp(st.state.lastVersion || '0', S.meta.version) > 0)) whatsNew(st.state.lastVersion);      // not on a brand-new install
+      api('/api/state', { lastVersion: S.meta.version }).catch(() => {});
+    }
     if (S.cfg.check_updates !== false) checkUpdates(false).then(() => updateReady() && toast(`Version ${S.update.latest} is available`, '', { label: 'Show', fn: updateDialog })).catch(() => { /* offline or no public release: stay quiet */ });
   } catch (e) { $('#main').innerHTML = `<div class="card" style="max-width:560px"><b>Could not start.</b><div class="muted">${esc(e.message)}</div></div>`; }
 }

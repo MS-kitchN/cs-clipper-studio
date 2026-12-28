@@ -21,9 +21,9 @@ You do this once; after that a new version is "commit, then tag".
 
 ## 3. Publish a release people can download
 1. Repository > **Releases** > **Draft a new release**.
-2. **Choose a tag**, type `v3.16`, click **Create new tag: v3.16 on publish**. Title: `cs-clipper Studio 3.16`. Add a few lines of notes.
+2. **Choose a tag**, type `v3.20`, click **Create new tag: v3.20 on publish**. Title: `cs-clipper Studio 3.20`. For the notes, paste the block of this version from `CHANGELOG.md`.
 3. **Publish release.** The build starts by itself and, after 5 to 15 minutes, attaches `cs-clipper-studio.zip` and `SHA256SUMS.txt` to the release.
-4. Next version: change code, commit and push in GitHub Desktop, make a new release with tag `v3.17`.
+4. Next version: change code, raise `VERSION` in `app.py`, add a block to `CHANGELOG.md` (the build stops if it is missing), commit and push in GitHub Desktop, make a new release with tag `v3.21`.
 
 ## The app's updater
 People who have version 3.16 or newer get "Update to v..." in the app as soon as a release has `cs-clipper-studio.zip` and `SHA256SUMS.txt` attached.

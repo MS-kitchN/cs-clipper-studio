@@ -1,5 +1,5 @@
 """Cinematic shots: geometry, windows, camera path file, and the recording script."""
-import math, sys, unittest, unittest.mock
+import json, math, shutil, subprocess, sys, tempfile, unittest, unittest.mock
 import xml.etree.ElementTree as ET
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -137,14 +137,14 @@ class FrontFollow(unittest.TestCase):
     def test_the_camera_never_turns_with_him(self):
         for shot in ("frontsway", "headfollow"):
             for track in (self.moving(), self.spinning()):
-                keys = C.keyframes(shot, track)[1:-1]
+                keys = C.keyframes(shot, track, camera="follow")[1:-1]
                 for angle in ("yaw", "pitch"):
                     self.assertLess(max(k[angle] for k in keys) - min(k[angle] for k in keys), 0.01, (shot, angle))
 
     def test_he_stays_in_one_spot_of_the_picture(self):
-        for shot, dist in (("frontsway", 72), ("headfollow", 52)):
+        for shot, dist in (("frontsway", 64), ("headfollow", 52)):
             track = [dict(s, duck=0.0) for s in self.spinning()]
-            offs = [(k["x"] - s["x"], k["y"] - s["y"], k["z"]) for k, s in zip(C.keyframes(shot, track)[1:-1], track)]
+            offs = [(k["x"] - s["x"], k["y"] - s["y"], k["z"]) for k, s in zip(C.keyframes(shot, track, camera="follow")[1:-1], track)]
             for o in offs:
                 self.assertLess(math.dist(o, offs[0]), 0.01, shot)              # same offset at every moment
             self.assertAlmostEqual(math.hypot(offs[0][0], offs[0][1]), dist, places=3)
@@ -157,7 +157,7 @@ class FrontFollow(unittest.TestCase):
 
     def test_low_front_is_low_looks_up_and_is_tilted(self):
         for k in C.keyframes("frontsway", self.moving()):
-            self.assertLess(k["z"], 40)
+            self.assertLess(k["z"], 50)
             self.assertLess(k["pitch"], 0)                                      # negative = up
             self.assertLess(k["roll"], -3)
 
@@ -181,14 +181,14 @@ class FrontFollow(unittest.TestCase):
 
     def test_cut_goes_from_low_to_head_height(self):
         keys = C.keyframes("frontcut", self.moving())
-        self.assertLess(keys[2]["z"], 40)
-        self.assertGreater(keys[-3]["z"], 40)
+        self.assertLess(keys[2]["z"], 50)
+        self.assertGreater(keys[-3]["z"], 50)
 
     def test_sway_strength(self):
         roll = lambda sway: [k["roll"] for k in C.keyframes("frontsway", self.moving(), 1.0, {"sway": sway})]
         for a, b, z in zip(roll(100), roll(200), roll(0)):
             self.assertAlmostEqual(b - z, 2 * (a - z), places=6)
-            self.assertAlmostEqual(z, -12, places=6)                            # the constant tilt stays
+            self.assertAlmostEqual(z, -18, places=6)                            # the constant tilt stays
         self.assertEqual(C.clean_options({})["sway"], 100)
         self.assertEqual(C.clean_options({"sway": 0})["sway"], 0)
 
@@ -259,6 +259,223 @@ class Mounts(unittest.TestCase):
     def test_path_file_uses_straight_lines_between_keys(self):
         root = ET.fromstring(C.campath_xml(self.keys("follow")).split("?>", 1)[1])
         self.assertEqual((root.get("positionInterp"), root.get("rotationInterp"), root.get("fovInterp")), ("linear", "sLinear", "linear"))
+
+
+def q_mul(a, b):
+    return (a[0]*b[0]-a[1]*b[1]-a[2]*b[2]-a[3]*b[3], a[0]*b[1]+a[1]*b[0]+a[2]*b[3]-a[3]*b[2],
+            a[0]*b[2]-a[1]*b[3]+a[2]*b[0]+a[3]*b[1], a[0]*b[3]+a[1]*b[2]-a[2]*b[1]+a[3]*b[0])
+
+
+def q_of(pitch, yaw, roll):
+    p, y, r = (math.radians(v) / 2 for v in (pitch, yaw, roll))
+    return q_mul(q_mul((math.cos(y), 0, 0, math.sin(y)), (math.cos(p), 0, math.sin(p), 0)), (math.cos(r), math.sin(r), 0, 0))
+
+
+def seen_from(q, v):
+    """vector v in the axes of q"""
+    c = (q[0], -q[1], -q[2], -q[3])
+    return q_mul(q_mul(c, (0, *v)), q)[1:]
+
+
+@unittest.skipUnless(shutil.which("node"), "needs Node.js to run head_camera.js")
+class HeadCamera(unittest.TestCase):
+    """head_camera.js against a stand-in for HLAE: a player who runs, turns, crouches, leans and shoots."""
+    def play(self, shot="frontsway", camera=None, seconds=3, points=("facemask",), axes=(0, 0, 0), yaw0=170.0, turn=45.0, lean=-18.0, prep=True,
+             dies=0, loose=0.0, distance=1.0, rows=None, extra=None, **options):
+        here = Path(__file__).resolve().parent
+        clip = {"cine_window": (1, 2), "cine_rig": {"steamid": "76561198000000001", "name": "\u0416 \"x\"", "yaw": yaw0, "seconds": seconds, "loose": loose,
+                                                    "rows": rows or C.rig(shot, distance, options, camera)}}
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "cam.js"
+            f.write_text(recorder.head_js_text([clip]), encoding="ascii")
+            scene = {"steamid": "76561198000000001", "seconds": seconds, "points": list(points), "axes": axes, "yaw0": yaw0, "turn": turn, "lean": lean, "prep": prep, "dies": dies, **(extra or {})}
+            r = subprocess.run(["node", str(here / "head_camera_mock.js"), str(f), json.dumps(scene)], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def in_picture(self, out):
+        """per frame: where the head is in the camera's picture (degrees left, degrees up, distance) and how it is rolled there"""
+        res = []
+        for f, s in zip(out["frames"], out["truth"]):
+            cam = q_of(f["rX"], f["rY"], f["rZ"])
+            v = seen_from(cam, [s["at"][0] - f["x"], s["at"][1] - f["y"], s["at"][2] - f["z"]])
+            up = seen_from(cam, q_mul(q_mul(q_of(*s["head"]), (0, 0, 0, 1)), tuple(x * y for x, y in zip(q_of(*s["head"]), (1, -1, -1, -1))))[1:])
+            res.append((math.degrees(math.atan2(v[1], v[0])), math.degrees(math.atan2(v[2], v[0])), math.dist(v, (0, 0, 0)), math.degrees(math.atan2(up[1], up[2]))))
+        return res
+
+    def spread(self, values):
+        return max(values) - min(values)
+
+    def test_the_face_is_nailed_to_the_picture_and_the_world_moves(self):
+        out = self.play()
+        for column in zip(*self.in_picture(out)):
+            self.assertLess(self.spread(column), 0.01)
+        rolls = [f["rZ"] for f in out["frames"]]
+        self.assertGreater(self.spread(rolls), 5)                                # lean and recoil tilt the world
+        self.assertGreater(abs(sum(rolls) / len(rolls)), 12)                     # his lean is the slanted horizon
+        self.assertGreater(self.spread([(f["rY"] + 360) % 360 for f in out["frames"]]), 40)
+        self.assertEqual({f["fov"] for f in out["frames"]}, {90})
+        self.assertIn("shot 0 OK", out["log"])
+        self.assertIsNone(out["after"])                                          # off means off
+
+    def test_he_is_seen_from_the_front_and_upright(self):
+        for left, up, dist, roll in self.in_picture(self.play()):
+            self.assertLess(abs(left) + abs(up), 1)
+            self.assertAlmostEqual(dist, 64, places=1)
+            self.assertLess(abs(roll), 0.5)
+
+    def test_the_axes_of_the_head_point_do_not_matter(self):
+        want = self.play()["frames"]
+        for axes in ((90, 0, 0), (0, 90, 90), (-90, 180, 0), (0, 180, 90)):
+            for a, b in zip(want, self.play(axes=axes)["frames"]):
+                self.assertLess(math.dist((a["x"], a["y"], a["z"]), (b["x"], b["y"], b["z"])), 0.05, axes)
+                self.assertLess(abs((a["rZ"] - b["rZ"] + 180) % 360 - 180), 0.05, axes)
+
+    def test_odd_axes_fall_back_to_the_average(self):
+        out = self.play(axes=(45, 45, 0))
+        self.assertIn("averaged", out["log"])
+        for left, up, dist, _roll in self.in_picture(out):
+            self.assertLess(abs(left) + abs(up), 12)
+            self.assertAlmostEqual(dist, 64, places=1)
+
+    def test_works_without_the_warm_up(self):
+        for a, b in zip(self.play()["frames"], self.play(prep=False)["frames"]):
+            self.assertLess(math.dist((a["x"], a["y"], a["z"]), (b["x"], b["y"], b["z"])), 0.05)
+
+    def test_floating_camera_hardly_turns_and_the_head_bobs(self):
+        out = self.play("headfollow")
+        self.assertLess(self.spread([(f["rY"] + 360) % 360 for f in out["frames"]]), 16)
+        self.assertLess(self.spread([f["rZ"] for f in out["frames"]]), 6)
+        pic = self.in_picture(out)
+        self.assertGreater(self.spread([p[1] for p in pic]), 1.5)
+        self.assertLess(self.spread([p[1] for p in pic]), 20)
+        self.assertTrue(all(40 < p[2] < 66 for p in pic))
+        self.assertTrue(all(2 < p[0] < 26 for p in pic))                         # left of the middle, like the reference
+
+    def test_no_jumps_between_frames(self):
+        for shot, camera in (("frontsway", None), ("headfollow", None), ("orbit", "head")):
+            fs = self.play(shot, camera, turn=170.0)["frames"]                           # turns through 180 degrees
+            for a, b in zip(fs, fs[1:]):
+                self.assertLess(math.dist((a["x"], a["y"], a["z"]), (b["x"], b["y"], b["z"])), 26, shot)
+                self.assertLess(abs((a["rY"] - b["rY"] + 180) % 360 - 180), 12, shot)
+
+    def test_head_motion_and_turn_tweaks(self):
+        roll = lambda **o: self.spread([f["rZ"] for f in self.play(**o)["frames"]])
+        self.assertLess(roll(sway=0), 0.01)
+        self.assertGreater(roll(sway=200), 1.5 * roll())
+        rows = C.rig("frontsway", 1.0, {"turn": 0, "sway": 0}, None)
+        self.assertLess(self.spread([(f["rY"] + 360) % 360 for f in self.play(rows=rows)["frames"]]), 0.01)
+
+    def test_cut_is_one_frame(self):
+        fs = self.play("frontcut", seconds=4, turn=5.0)["frames"]
+        jumps = [i for i, (a, b) in enumerate(zip(fs, fs[1:])) if abs((a["rY"] - b["rY"] + 180) % 360 - 180) > 6]
+        self.assertEqual(len(jumps), 1)
+        self.assertAlmostEqual(jumps[0], 240, delta=2)
+
+    def test_no_head_point_leaves_the_camera_path_in_charge(self):
+        out = self.play(points=())
+        self.assertEqual(set(map(str, out["frames"])), {"None"})
+        self.assertIn("FAILED, no head point", out["log"])
+        self.assertIn("weapon_hand_r", out["log"])                               # says what the model does have
+
+    def test_the_point_found_on_cs2_agents(self):
+        """3.18 on a SWAT agent: no "facemask", but "clip_limit" at eye height; chest, back and hand points must not be taken"""
+        out = self.play(points=("primary", "clip_limit"))
+        self.assertIn("point clip_limit", out["log"])
+        self.assertIn("shot 0 OK", out["log"])
+        self.assertIn("FAILED", self.play(points=("primary",))["log"])
+
+    def test_report_says_how_the_point_moved(self):
+        log = self.play()["log"]
+        line = next(l for l in log.splitlines() if "moved against his aim" in l)
+        for word in ("pitch", "yaw", "lean", "hand"):
+            self.assertIn(word, line)
+        self.assertIn("[cs-clipper] camera clock\n", log)                        # "say" works for the marks
+
+    def test_long_messages_arrive_whole(self):
+        names = ("primary", "primary_rifle", "primary_smg", "c4", "defusekit", "axis_of_intent", "weapon_hand_l")
+        out, got = self.play(points=names), []
+        recorder.check_head_camera(out["log"], 1, got.append)
+        self.assertTrue(all(len(l) < 250 for l in out["log"].splitlines()))
+        self.assertIn("weapon_hand_l", got[0])
+
+    def test_camera_stays_when_he_dies(self):
+        fs = self.play(dies=2.0)["frames"]
+        self.assertEqual({k: round(v, 6) for k, v in fs[250].items()}, {k: round(v, 6) for k, v in fs[-1].items()})
+
+    def test_loose_camera_trails_behind(self):
+        tight, loose = self.in_picture(self.play()), self.in_picture(self.play(loose=0.2))
+        self.assertGreater(self.spread([p[0] for p in loose]), self.spread([p[0] for p in tight]) + 2)
+
+    def test_zoom_goes_in_and_out_and_keeps_the_shot(self):
+        want, got = self.play(), self.play(extra={"zoom": ["2", "1", "0.2"]})
+        fov = [f["fov"] for f in got["frames"]]
+        self.assertEqual((fov[60], fov[300]), (90, 90))
+        self.assertAlmostEqual(fov[180], 2 * math.degrees(math.atan(0.5)), places=3)      # 2x closer = half the tangent
+        self.assertLess(max(abs(a - b) for a, b in zip(fov, fov[1:])), 4)                 # smooth
+        self.assertEqual([f["x"] for f in want["frames"]], [f["x"] for f in got["frames"]])
+
+    def test_zoom_without_a_shot(self):
+        out = self.play(points=(), extra={"zoom": ["2", "1", "0.2"]})                     # nothing else moves the camera
+        self.assertIsNone(out["frames"][60])
+        self.assertEqual(list(out["frames"][180]), ["fov"])
+        self.assertIsNone(out["frames"][300])
+
+    def test_forced_outline_is_taken_back(self):
+        log = self.play(extra={"glow": True})["log"]
+        self.assertIn("EXEC mirv_glow entities set 80 1", log)
+        self.assertIn("EXEC mirv_glow entities remove 80", log)
+
+    def test_every_shot_plays(self):
+        for shot in C.SHOTS:
+            for camera in C.ON_MODEL:
+                if C.on_model(shot, camera):
+                    fs = self.play(shot, camera, seconds=1)["frames"]
+                    self.assertTrue(all(f and all(math.isfinite(v) for v in f.values()) for f in fs), (shot, camera))
+
+
+class Rig(unittest.TestCase):
+    def test_kill_cam_is_never_attached(self):
+        self.assertFalse(C.on_model("killcam", "head"))
+        self.assertTrue(C.on_model("frontsway", None))
+        self.assertFalse(C.on_model("frontsway", "follow"))
+        self.assertTrue(C.on_model("hero", "float"))
+
+    def test_mirror_and_angle(self):
+        a, b = C.rig("headfollow", 1.0, {}, None)[0], C.rig("headfollow", 1.0, {"mirror": True}, None)[0]
+        self.assertAlmostEqual(a[2], -b[2], places=4)
+        self.assertAlmostEqual(a[6], -b[6], places=4)
+        c = C.rig("frontsway", 1.0, {"angle": 90}, None)[0]
+        self.assertAlmostEqual(c[1], 0, places=3)
+        self.assertAlmostEqual(c[2], 64, places=3)
+
+    def test_script_file_and_commands(self):
+        clip = {"id": "a", "steamid": "76561198000000001", "player": "a", "team": 2, "start_tick": 1000, "end_tick": 1600, "round": 1, "user_id": 3,
+                "cine": {"shot": "frontsway"}, "cine_window": (1200, 1400), "cine_keys": (1, 5),
+                "cine_rig": {"steamid": "76561198000000001", "name": "a", "yaw": 0, "seconds": 3, "loose": 0, "rows": C.rig("frontsway", 1, None, None)}}
+        self.assertIn('"76561198000000001"', recorder.head_js_text([clip]))
+        text = recorder.build_cfg({"demo": "x.dem", "map": "m", "tickrate": 64}, recorder.make_run(recorder.load_config(create=False), {}), [clip], Path("/tmp/out"))
+        at_tick = {l.split()[2]: l for l in text.splitlines() if "cs_clipper_cam" in l and "cam say" not in l}
+        self.assertIn("prep 0", at_tick["1136"])
+        self.assertIn("on 0", at_tick["1200"])
+        self.assertIn("cs_clipper_cam off", at_tick["1400"])
+        self.assertLess(text.index("mirv_script_load"), text.index("playdemo"))
+        plain = {k: v for k, v in clip.items() if k not in ("cine_rig", "cine_rig_no")}
+        self.assertIn("SHOTS = [];", recorder.head_js_text([plain]))              # loaded for its log marks only
+        self.assertEqual(recorder.head_js_text([{"id": "x"}]), "")
+        self.assertNotIn("cs_clipper_cam on", recorder.build_cfg({"demo": "x.dem", "map": "m", "tickrate": 64}, recorder.make_run(recorder.load_config(create=False), {}), [plain], Path("/tmp/out")))
+
+    def test_console_check(self):
+        def check(text, n=1):
+            out = []
+            recorder.check_head_camera(text, n, out.append)
+            return out[0] if out else ""
+        m = recorder.HEAD_MARK
+        self.assertIn("OK, 1 shot(s)", check(f"12/27 {m} shot 0 point facemask, axes 0, head\n12/27 {m} shot 0 OK, 400 frames\n"))
+        self.assertIn("facemask", check(f"{m} shot 0 point facemask, axes 0\n{m} shot 0 OK, 4 frames"))
+        self.assertIn("did not start", check("nothing"))
+        self.assertIn("no head point", check(f"{m} ready\n{m} shot 0 FAILED, no head point; points on this model: x"))
+        self.assertEqual(check("", 0), "")
 
 
 class Prepare(unittest.TestCase):
